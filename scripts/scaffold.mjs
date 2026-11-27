@@ -167,9 +167,9 @@ function patchYmlTemplate(names) {
 # 条目在用户层 cordis.patch.yml 里是替换语义，可用于覆盖配置。装进 profile
 # 后重启宿主生效。
 #
-# config 里的字段由插件入口的 Config Schema 校验；Loader 元数据（id/name/
-# disabled/inject 等）必须保持字面量，不要用 !!js 表达式（disabled 用 !!js
-# 会恒为真值，插件永远被禁用）。
+# config 里的字段由插件入口的 Config Schema 校验，支持 !!js 表达式；disabled 也允许
+# 带引号的 !!js JS 表达式字符串（不要写 !!js true 这类裸字面量）。其余 Loader
+# 元数据（id/name/group/inject/isolate/intercept）必须保持静态字面量，禁止 !!js。
 
 - insert:
     - id: ${names.loaderIds[0]}

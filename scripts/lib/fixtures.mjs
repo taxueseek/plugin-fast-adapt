@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scanStandards } from './standards.mjs'
+import { auditPlugin } from '../plugin-audit.mjs'
 import { scanPlugin } from '../code-scan.mjs'
 import { parseGuideMarkdown, extractAnchors } from './guide-parser.mjs'
 import { gitChildEnv, removeDirSafely } from './proc-env.mjs'
@@ -143,6 +144,20 @@ const CHECKERS = {
     return {
       pass: evaluateAssert(check.assert, { findings: result.findings, hits }),
       detail: { findingCount: result.findings.length, findings: result.findings.map((f) => ({ rule: f.rule, file: f.file, line: f.line })) },
+    }
+  },
+
+  // 插件审计：对 input 跑 auditPlugin（禁用本机宿主扫描与宿主文本，保证零环境漂移）
+  audit(id, check) {
+    const dir = inputDir(id)
+    const report = auditPlugin(dir, { hostInfo: null, hostLibText: null })
+    return {
+      pass: evaluateAssert(check.assert, { report, findings: report.findings, scores: report.scores }),
+      detail: {
+        overallScore: report.overallScore,
+        priorityCounts: report.priorityCounts,
+        findings: report.findings.map((f) => ({ priority: f.priority, severity: f.severity, file: f.file, title: f.title, rule: f.rule })),
+      },
     }
   },
 

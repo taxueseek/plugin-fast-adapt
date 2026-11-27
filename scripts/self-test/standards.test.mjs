@@ -279,6 +279,26 @@ test('规则 lifecycle-unpaired-resource：不受管监听与定时器未清理�
   const listenerHits = leakedListener.findings.filter((f) => f.rule === 'lifecycle-unpaired-resource')
   assert.strictEqual(listenerHits.length, 1, 'process.on 未注销应抓到')
   assert.ok(listenerHits[0].evidence.includes('process.on'))
+
+  // 正例 4：独立 shebang / bin 脚本（非 main / exports 入口）跳过 Cordis 热重载检查
+  const cliStandalone = scanStandards('/tmp/fake-cli-plugin', {
+    pkg: { main: 'lib/index.js', bin: { demo: 'bin/cli.mjs' } },
+    files: [
+      { file: 'lib/index.js', source: 'export function apply() {}' },
+      { file: 'bin/cli.mjs', source: 'process.on("SIGINT", () => process.exit(0))' },
+      { file: 'scripts/worker.mjs', source: '#!/usr/bin/env node\nprocess.on("SIGTERM", () => process.exit(0))' },
+    ],
+  })
+  assert.strictEqual(cliStandalone.findings.filter((f) => f.rule === 'lifecycle-unpaired-resource').length, 0, '独立 bin 与 Node shebang 脚本不误报')
+
+  // 违规 3：插件自身 main 入口即使同时挂在 bin 上，仍受生命周期规则约束
+  const mainAlsoBin = scanStandards('/tmp/fake-main-bin-plugin', {
+    pkg: { main: 'lib/index.js', bin: { demo: 'lib/index.js' } },
+    files: [
+      { file: 'lib/index.js', source: 'export function apply() { process.on("SIGINT", () => {}) }' },
+    ],
+  })
+  assert.strictEqual(mainAlsoBin.findings.filter((f) => f.rule === 'lifecycle-unpaired-resource').length, 1, 'main 入口同时挂 bin 时仍应抓到未注销 process.on')
 })
 
 test('规则 vendor-rescope-unscoped：未加 @deepseek-ai/ 前缀的裸 vendor 引用要报警，作用域后不误报', () => {
@@ -470,6 +490,50 @@ test('规则 waterfall-missing-next：只认裸 next(，`.next(` 与 `?.next(` �
     memberNext.findings.filter((f) => f.rule === 'waterfall-missing-next').length,
     1,
     '`it.next()` 是集合迭代，不能拿来给这个监听器开脱',
+  )
+
+  // 正例：将 next 作为函数调用实参委托给下游（如 iot.stream(options, next)）属于合法透传
+  const delegatedNext = scan([
+    {
+      file: 'src/index.ts',
+      source: [
+        'export function apply(ctx) {',
+        "  ctx.on('llm/stream', (options, next) => {",
+        '    const intent = processSelector.take(options)',
+        '    const stream = iot.stream(options, next)',
+        '    if (intent === undefined) return stream',
+        '    return processSelector.handle(options, () => stream, intent)',
+        '  })',
+        '}',
+      ].join('\n'),
+    },
+  ])
+  assert.strictEqual(
+    delegatedNext.findings.filter((f) => f.rule === 'waterfall-missing-next').length,
+    0,
+    '实参委托 helper(options, next) 属于透传，不误报',
+  )
+
+  // 反例：注释 fn(next)、赋值 const x = next、嵌套函数形参 (next) => {} 都不能算透传
+  const fakeDelegates = scan([
+    {
+      file: 'lib/index.js',
+      source: [
+        'export function apply(ctx) {',
+        "  ctx.on('tools/execute', (tool, next) => {",
+        '    // helper(tool, next)',
+        '    const saved = next',
+        '    const unused = (next) => 1',
+        '    return tool',
+        '  })',
+        '}',
+      ].join('\n'),
+    },
+  ])
+  assert.strictEqual(
+    fakeDelegates.findings.filter((f) => f.rule === 'waterfall-missing-next').length,
+    1,
+    '注释、赋值与嵌套形参里的 next 不能混淆成实参委托',
   )
 })
 

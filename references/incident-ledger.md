@@ -30,6 +30,10 @@
 | `fastpass-shape-projection` | 账本直通记录被 `run-log list` 显示成「命中=? 体检=? scan=?」、被 doctor 判成「代码侧未核查」，而记录里 `phases.scan` 明明是 `ok`；基线缺结论时 `null` 还会在直通链上自我复制 | 本机实测 2026-11-19 | `fixtures/fastpass-shape-projection/` |
 | `subpath-not-exported` | 插件导入宿主包未在 `package.json#exports` 公开的子路径（如 `@deepseek-ai/dsh-subagent/internal`），包存在检查放过但启动必抛 `ERR_PACKAGE_PATH_NOT_EXPORTED` | 本机实测 2026-11-21（`@linxin666/dsh-agents` 20 次报错） | `fixtures/subpath-not-exported/` |
 | `client-route-import` | 浏览器客户端文件通过插件 HTTP 静态路由导入同源 ESM（如 `/argo/workbench-md.js`），被误报成绑死本机目录的绝对路径 import | 本机实测 2026-11-25（`@taxueseek/argo-dsh` 2 处 P1 误报） | `fixtures/client-route-import/` |
+| `patch-yaml-js-context` | `cordis.patch.yml` 的 `#` 注释、`config:` 下环境变量与引号式 `disabled` `!!js` 表达式被当成禁止的动态元数据误报 P0 | 本机实测 2026-11-27（`dsh-connector-hub`、`dsh-agy-link`） | `fixtures/patch-yaml-js-context/` |
+| `waterfall-delegated-next` | `iot.stream(options, next)` 把 `next` 作为调用实参委托给下游时，被 `waterfall-missing-next` 误报成未调用 `next()` 断链 | 本机实测 2026-11-27（`dsh-llm-verifier` P1 误报） | `fixtures/waterfall-delegated-next/` |
+| `lifecycle-managed-and-cli` | Cordis 自动托管的 `ctx.on`、短流 `req.on` 与独立 `bin`/shebang CLI 脚本被误报成重载生命周期泄漏 | 本机实测 2026-11-27（`dsh-turn-guard`、`dsh-doubao-connect`、`dsh-agy-link`） | `fixtures/lifecycle-managed-and-cli/` |
+| `peer-schemastery-rationale` | `@deepseek-ai/schemastery` 在 `dependencies` 中沿用过时的「类型断言失效」P0 文案，忽略 Cordis 4.1+ Standard Schema 校验 | 外部 PR 反馈 `Scorp1o117/dsh-soul-md#29`（2026-11-27 吸收） | `fixtures/peer-schemastery-rationale/` |
 
 ## F4 场测结论（2026-11-09）
 

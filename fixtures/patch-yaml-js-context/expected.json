@@ -1,0 +1,13 @@
+{
+  "id": "patch-yaml-js-context",
+  "source": "本机实测 2026-11-27（dsh-connector-hub 注释 !!js、dsh-agy-link config !!js 误报 P0）",
+  "symptom": "cordis.patch.yml 中的 # 注释行、config 子树环境变量表达式与引号式 disabled 表达式被全文子串匹配判为禁止的 !!js P0 阻断",
+  "rootCause": "plugin-audit.mjs 使用 raw patchContent.includes('!!js')，未剥离 YAML 注释，也未按 cordis-plugin-loader validateOptions 区分 config/disabled 与其余静态条目元数据键",
+  "fix": "逐行剥离引号外 YAML # 注释后按缩进追踪字段上下文：仅对 id/name/group/inject/isolate/intercept 等元数据键报 P0，config 与引号式 disabled 表达式合法放行，disabled 裸布尔字面量降为 P1",
+  "check": {
+    "kind": "audit",
+    "args": [],
+    "assert": "findings.filter(f => f.title.includes('!!js')).length === 0"
+  },
+  "fingerprint": "audit:patch-yaml-js-context"
+}

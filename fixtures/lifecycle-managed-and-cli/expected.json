@@ -1,0 +1,13 @@
+{
+  "id": "lifecycle-managed-and-cli",
+  "source": "本机实测 2026-11-27（dsh-turn-guard ctx.on、dsh-doubao-connect req.on、dsh-agy-link CLI 误报 P1）",
+  "symptom": "Cordis 自动托管的 ctx.on、短生命周期 HTTP 流 req.on 与独立 bin/shebang CLI 子进程脚本被维度 4 与 lifecycle-unpaired-resource 误报成重载泄漏 P1",
+  "rootCause": "plugin-audit 维度 4 使用宽泛的 callNames.has('on')，且生命周期规则未区分插件入口与 package.json#bin 或 Node shebang 独立子进程脚本",
+  "fix": "维度 4 仅盯长驻宿主外部监听（process.on/addEventListener/watch）与原生代码区 setInterval，并统一在 audit 与 standards 中跳过独立 CLI/bin 脚本的 Cordis 热重载检查",
+  "check": {
+    "kind": "audit",
+    "args": [],
+    "assert": "findings.filter(f => f.rule === 'lifecycle-unpaired-resource' || f.title.includes('事件监听或定时器未绑定清理逻辑')).length === 0"
+  },
+  "fingerprint": "audit:lifecycle-managed-and-cli"
+}

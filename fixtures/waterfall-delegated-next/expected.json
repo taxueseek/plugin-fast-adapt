@@ -1,0 +1,13 @@
+{
+  "id": "waterfall-delegated-next",
+  "source": "本机实测 2026-11-27（Aa728848/dsh-llm-verifier src/plugin/index.ts:1014 误报 P1）",
+  "symptom": "waterfall 监听器通过 helper(options, next) 将 next 作为调用实参委托给下游时，被 waterfall-missing-next 误报成断链",
+  "rootCause": "findBrokenWaterfallListeners 仅检索函数体内的裸 next( 调用，未识别把 next 作为函数调用实参透传的写法",
+  "fix": "在形参接收 next 且命中函数体代码区时，同时认可函数调用实参位置的裸 next（排除注释、字符串、赋值、控制流关键字与嵌套箭头函数形参）",
+  "check": {
+    "kind": "standards",
+    "args": [],
+    "assert": "hits('waterfall-missing-next') === 0"
+  },
+  "fingerprint": "standards:waterfall-missing-next:delegated-arg"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "fixture-peer-schemastery-rationale",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": "^0.2.2"
+  }
+}

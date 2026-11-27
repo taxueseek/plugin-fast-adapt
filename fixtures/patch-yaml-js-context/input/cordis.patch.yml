@@ -1,0 +1,8 @@
+# authorization: !!js process.env.DOCS_TOKEN
+- insert:
+    - id: fixture-patch-yaml-js-context
+      name: 'fixture-patch-yaml-js-context'
+      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+      config:
+        apiKey: !!js "process.env.DSH_AGY_KEY"
+        # comment inside config: !!js true

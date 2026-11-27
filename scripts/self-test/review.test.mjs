@@ -32,8 +32,29 @@ test('audit：核心 peer 依赖写在 dependencies 报 P0 阻断', () => {
   assert.ok(finding, '应命中 peer 依赖错误声明警告')
   assert.strictEqual(finding.priority, 'P0')
   assert.strictEqual(finding.severity, 'HIGH')
+  assert.ok(!finding.detail.includes('类型断言失效'), '不应再沿用已过时的「类型断言失效」文案')
   assert.ok(report.priorityCounts.P0 >= 1, 'P0 计数应至少为 1')
   assert.ok(report.scores.resilience <= 80, '扣减 resilience 分数')
+
+  // 对照面：仅声明 @deepseek-ai/schemastery 时应降为 P1 契约建议，不误报 P0 或类型断言失效
+  const schemDir = tmpPluginDir('peer-schemastery-only')
+  fs.writeFileSync(
+    path.join(schemDir, 'package.json'),
+    JSON.stringify({
+      name: 'schemastery-plugin',
+      version: '1.0.0',
+      main: 'index.js',
+      dependencies: { '@deepseek-ai/schemastery': '^3.18.1' },
+      peerDependencies: { '@deepseek-ai/dsh': '^0.2.2' },
+    }),
+  )
+  fs.writeFileSync(path.join(schemDir, 'index.js'), 'export function apply() {}')
+  const schemReport = auditPlugin(schemDir)
+  assert.strictEqual(schemReport.priorityCounts.P0, 0, '仅 dependencies 含 @deepseek-ai/schemastery 不应触发 P0')
+  const schemFinding = schemReport.findings.find((f) => f.title.includes('@deepseek-ai/schemastery'))
+  assert.ok(schemFinding, '应给出 @deepseek-ai/schemastery 迁移至 peerDependencies 的 P1 建议')
+  assert.strictEqual(schemFinding.priority, 'P1')
+  assert.ok(!schemFinding.detail.includes('类型断言失效'), 'P1 建议也不应写类型断言失效')
 })
 
 test('audit：顶层单例可变状态识别报 P2', () => {
@@ -62,6 +83,43 @@ export function apply(ctx) {
   assert.ok(finding, '应命中顶层单例状态检查')
   assert.strictEqual(finding.priority, 'P2')
   assert.ok(report.priorityCounts.P2 >= 1, 'P2 计数应至少为 1')
+  assert.ok(!report.findings.some((f) => f.title.includes('事件监听或定时器未绑定清理逻辑')), 'ctx.on 是 Cordis 自动托管监听，不应报维度 4 泄漏')
+
+  // 维度 4 收窄双向验证：ctx.on / req.on / 独立 bin CLI 不误报；插件正文 process.on 与裸 setInterval 仍报 P1
+  const cleanDir = tmpPluginDir('lifecycle-clean-plugin')
+  fs.writeFileSync(
+    path.join(cleanDir, 'package.json'),
+    JSON.stringify({
+      name: 'dsh-plugin-clean-lifecycle',
+      version: '1.0.0',
+      main: 'lib/index.js',
+      bin: { 'clean-cli': 'bin/cli.mjs' },
+      peerDependencies: { '@deepseek-ai/dsh': '^0.2.2' },
+    }),
+  )
+  fs.mkdirSync(path.join(cleanDir, 'lib'), { recursive: true })
+  fs.mkdirSync(path.join(cleanDir, 'bin'), { recursive: true })
+  fs.writeFileSync(
+    path.join(cleanDir, 'lib/index.js'),
+    `export function apply(ctx) { ctx.on('ready', () => {}) }
+export function readBody(req) {
+  req.on('data', () => {})
+  req.on('end', () => {})
+}`,
+  )
+  fs.writeFileSync(path.join(cleanDir, 'bin/cli.mjs'), "#!/usr/bin/env node\nprocess.on('SIGINT', () => process.exit(0))\n")
+  const cleanReport = auditPlugin(cleanDir)
+  assert.ok(!cleanReport.findings.some((f) => f.title.includes('事件监听或定时器未绑定清理逻辑') || f.rule === 'lifecycle-unpaired-resource'), '受管监听、短流 req.on 与独立 CLI 脚本不应触发 P1 泄漏')
+
+  const leakDir = tmpPluginDir('lifecycle-real-leak')
+  fs.writeFileSync(
+    path.join(leakDir, 'package.json'),
+    JSON.stringify({ name: 'dsh-plugin-real-leak', version: '1.0.0', main: 'index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.2.2' } }),
+  )
+  fs.writeFileSync(path.join(leakDir, 'index.js'), "export function apply() { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000) }\n")
+  const leakReport = auditPlugin(leakDir)
+  const leakDim4 = leakReport.findings.find((f) => f.title.includes('事件监听或定时器未绑定清理逻辑'))
+  assert.ok(leakDim4 && leakDim4.priority === 'P1', '插件正文的 process.on 与裸 setInterval 仍应报维度 4 P1')
 })
 
 test('audit --compact：支持轻量紧凑 JSON 输出', () => {
@@ -171,20 +229,56 @@ test('audit：postinstall 钩子报 P1 供应链风险', () => {
   assert.ok(report.scores.resilience <= 90)
 })
 
-test('audit：cordis.patch.yml 含 !!js 报 P0 阻断', () => {
-  const dir = tmpPluginDir('js-patch-plugin')
+test('audit：cordis.patch.yml 的 !!js 上下文与注释边界精确分级', () => {
+  // 1. 合法用法：注释、config 子树环境变量、带引号 disabled 表达式 → 零报警
+  const safeDir = tmpPluginDir('js-patch-safe')
   fs.writeFileSync(
-    path.join(dir, 'package.json'),
+    path.join(safeDir, 'package.json'),
+    JSON.stringify({ name: 'dsh-plugin-patch-safe', version: '1.0.0', main: 'index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.2.2' } }),
+  )
+  fs.writeFileSync(path.join(safeDir, 'index.js'), 'export function apply() {}')
+  fs.writeFileSync(
+    path.join(safeDir, 'cordis.patch.yml'),
+    [
+      '# authorization: !!js process.env.DOCS_TOKEN',
+      '- insert:',
+      '    - id: test-safe',
+      "      name: 'dsh-plugin-patch-safe'",
+      '      disabled: !!js "ctx.get(\'profileContext\')?.name !== \'desktop\'"',
+      '      config:',
+      '        token: !!js "process.env.TOKEN"',
+    ].join('\n'),
+  )
+  const safeReport = auditPlugin(safeDir)
+  assert.strictEqual(safeReport.findings.filter((f) => f.title.includes('!!js')).length, 0, '注释、config 与引号式 disabled 表达式不应误报')
+
+  // 2. disabled 裸布尔字面量 → P1 提示
+  const disabledLitDir = tmpPluginDir('js-patch-disabled-literal')
+  fs.writeFileSync(
+    path.join(disabledLitDir, 'package.json'),
+    JSON.stringify({ name: 'dsh-plugin-patch-lit', version: '1.0.0', main: 'index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.2.2' } }),
+  )
+  fs.writeFileSync(path.join(disabledLitDir, 'index.js'), 'export function apply() {}')
+  fs.writeFileSync(path.join(disabledLitDir, 'cordis.patch.yml'), '- insert:\n    - id: test\n      disabled: !!js true\n')
+  const litReport = auditPlugin(disabledLitDir)
+  const litFinding = litReport.findings.find((f) => f.title.includes('非表达式的 !!js 字面量'))
+  assert.ok(litFinding, 'disabled: !!js true 应命中 P1 提示')
+  assert.strictEqual(litFinding.priority, 'P1')
+
+  // 3. 元数据键（id/name/inject 等）含 !!js → P0 阻断
+  const badMetaDir = tmpPluginDir('js-patch-plugin')
+  fs.writeFileSync(
+    path.join(badMetaDir, 'package.json'),
     JSON.stringify({ name: 'dsh-plugin-patch', version: '1.0.0', main: 'index.js' }),
   )
-  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
-  fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), '- insert:\n    - id: test\n      disabled: !!js true\n')
+  fs.writeFileSync(path.join(badMetaDir, 'index.js'), 'export function apply() {}')
+  fs.writeFileSync(path.join(badMetaDir, 'cordis.patch.yml'), "- insert:\n    - id: test\n      name: !!js \"'dyn'\"\n      inject:\n        - !!js \"'tools'\"\n")
 
-  const report = auditPlugin(dir)
-  const finding = report.findings.find((f) => f.title.includes('!!js 动态配置表达式'))
-  assert.ok(finding, '应命中 !!js 静态阻断')
+  const badReport = auditPlugin(badMetaDir)
+  const finding = badReport.findings.find((f) => f.title.includes('!!js 动态配置表达式'))
+  assert.ok(finding, '元数据键含 !!js 应命中 P0 阻断')
   assert.strictEqual(finding.priority, 'P0')
-  assert.ok(report.scores.resilience <= 80)
+  assert.ok(badReport.scores.resilience <= 80)
 })
 
 test('run-log --pr-draft：脱敏输出 doc-gap 与 package.json 建议', async () => {

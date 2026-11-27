@@ -1,0 +1,8 @@
+{
+  "name": "fixture-patch-yaml-js-context",
+  "version": "1.0.0",
+  "main": "index.js",
+  "peerDependencies": {
+    "@deepseek-ai/dsh": "^0.2.2"
+  }
+}

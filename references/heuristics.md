@@ -144,4 +144,12 @@ deleted / dropped / no longer / replaced by / moved to），对 Change 和 Migra
 - **同名符号仍可能撞车**。规则 3 和第四节能挡掉大部分，但 `path.resolve()` 和 `runtime.resolve()` 这种只能靠人看上下文判断。
 - **不验证运行时行为**。这个技能只做静态匹配，不加载插件、不跑沙箱。要验证「改完能不能跑」，需要真宿主冷启动。
 - **包名替换对识别不到 @scope 形式**。Migration 里「renamed to `@deepseek-ai/xxx`」的新包名不进 introduced（替换对正则不匹配含 `@`/`/` 的符号），import 新包仍可能被报，靠人看上下文。
+- **无 shebang 且未声明在 `package.json#bin` 的独立 spawn 子进程脚本**：若文件未挂进 `package.json#bin` 且缺少 `#!/usr/bin/env node`（仅由主模块 `spawn('node', [scriptPath])` 拉起），静态扫描无法与常规插件内部模块区分，继续按常规规则校验，由人工按需豁免。
 - **`--clone` 需要网络**。npm registry 和 git clone 都有超时，失败会明确报错。
+
+## 七、审计与常设规则收窄依据（2026-11-27 实测四项）
+
+1. **`cordis.patch.yml` 的 `!!js` 上下文门**：结合宿主 `@deepseek-ai/cordis-plugin-loader` 的 `validateOptions`，`config` 子树与引号式 `disabled` JS 表达式（如按 `profileContext` 开关插件）属于合法用法，`#` 注释行不生效；仅 `id`/`name`/`group`/`inject`/`isolate`/`intercept` 等条目元数据禁止 `!!js`（P0），`disabled: !!js true` 这类裸布尔字面量报 P1 提示改写。
+2. **`waterfall-missing-next` 实参委托识别**：除了函数体代码区直接调用裸 `next(`，`helper(options, next)` 一类把 `next` 作为函数调用实参委托给下游也是合法透传（实测 `dsh-llm-verifier` `iot.stream(options, next)`）；判定限定在代码区实参位且排除控制流关键字、嵌套函数形参与赋值/注释误算，防止漏报真断链。
+3. **生命周期维度 4 与独立 CLI 边界**：`plugin-audit` 放弃裸 `callNames.has('on')`，改按完整成员链聚焦长驻外部资源（`process.on`/`addEventListener`/`watch`）与代码区原生 `setInterval(`，自然放行 Cordis 托管的 `ctx.on` 与短生命周期流 `req.on`；同时 `package.json#bin` 或带 Node shebang 的独立子进程脚本（非 `main`/`exports` 入口）不套用 Cordis 热重载清理规则。
+4. **`@deepseek-ai/schemastery` 依赖分层措辞**：Cordis 4.1+ 通过 Standard Schema（`Config["~standard"].validate()`）校验配置，不再因私装副本触发 `instanceof` 校验失效；`cordis`/`@deepseek-ai/cordis`/`@deepseek-ai/dsh`/裸 `schemastery` 保持 P0，已加作用域的 `@deepseek-ai/schemastery` 拆为 P1 契约建议，依据对齐官方发布文档与 `.volatile()` 版本一致性。

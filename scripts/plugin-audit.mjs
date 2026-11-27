@@ -20,7 +20,7 @@ import { printJson, scanSource, satisfiesRange, packageBase, parseVersion, isDsh
 import { findSourceFiles, pickScanRoots, scanPluginFromGuideRoot } from './code-scan.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
 import { packageOnHost, resolvePackageSubpathOnHost } from './lib/host-scope.mjs'
-import { scanStandards, standardsScore, STANDARDS_RULES } from './lib/standards.mjs'
+import { scanStandards, standardsScore, STANDARDS_RULES, collectPackageScriptRoles, isStandaloneCliFile } from './lib/standards.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { HOST_PRESENCE } from './lib/run-states.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
@@ -177,6 +177,116 @@ export function compatPatchFor(pkg, targetVersion) {
   return patches
 }
 
+const UNMANAGED_LISTENER_CHAINS = new Set([
+  'process.on',
+  'process.addListener',
+  'window.addEventListener',
+  'document.addEventListener',
+  'globalThis.addEventListener',
+  'fs.watch',
+  'chokidar.watch',
+])
+
+const EXEMPT_ON_RECEIVERS = new Set(['ctx', 'context', 'req', 'res', 'request', 'response'])
+
+function hasUnmanagedDotOnCall(scanned, callNames) {
+  if (!callNames.has('on')) return false
+  return scanned.memberAccess.some((m) => {
+    if (m.member !== 'on') return false
+    const receiverTail = (m.object || '').split('.').pop()
+    return Boolean(receiverTail) && !EXEMPT_ON_RECEIVERS.has(receiverTail)
+  })
+}
+
+function hasUnmanagedSetInterval(scanned) {
+  if (!scanned._lexical) return false
+  const { code, mask } = scanned._lexical
+  const timerRe = /(?:^|[^.\w$])setInterval\s*\(/g
+  let m
+  while ((m = timerRe.exec(code)) !== null) {
+    const idx = m.index + m[0].indexOf('setInterval')
+    if (mask[idx] === 0) return true
+  }
+  return false
+}
+
+function stripYamlComment(line) {
+  let quoteChar = ''
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (quoteChar === '"') {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === '"') quoteChar = ''
+      continue
+    }
+    if (quoteChar === "'") {
+      if (ch === "'") {
+        if (line[i + 1] === "'") {
+          i += 1
+          continue
+        }
+        quoteChar = ''
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quoteChar = ch
+    } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i)
+    }
+  }
+  return line
+}
+
+function analyzePatchYamlJs(patchContent) {
+  const forbiddenHits = []
+  const disabledLiteralHits = []
+  const stack = []
+  const lines = patchContent.split(/\r?\n/)
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const cleaned = stripYamlComment(lines[idx])
+    if (!cleaned.trim()) continue
+
+    const mapMatch = cleaned.match(/^(\s*)(-\s+)?([A-Za-z0-9_-]+)\s*:(.*)$/)
+    if (mapMatch) {
+      const dashPrefix = mapMatch[2] || ''
+      const dashIndent = mapMatch[1].length
+      const keyIndent = dashIndent + dashPrefix.length
+      const popLevel = dashPrefix ? dashIndent : keyIndent
+      while (stack.length > 0 && stack[stack.length - 1].indent >= popLevel) {
+        stack.pop()
+      }
+      stack.push({ indent: keyIndent, key: mapMatch[3] })
+    } else {
+      const lineIndent = cleaned.search(/\S/)
+      while (stack.length > 0 && stack[stack.length - 1].indent > lineIndent) {
+        stack.pop()
+      }
+    }
+
+    if (!cleaned.includes('!!js')) continue
+
+    if (stack.some((item) => item.key === 'config')) continue
+
+    const currentKey = stack.length > 0 ? stack[stack.length - 1].key : '(root)'
+    if (currentKey === 'disabled') {
+      const exprBody = (cleaned.match(/!!js(?:\s+(.*))?$/)?.[1] || '').trim()
+      if (/^(?:true|false)\b/i.test(exprBody)) {
+        disabledLiteralHits.push({ line: idx + 1, key: 'disabled', expr: exprBody })
+      }
+      continue
+    }
+
+    forbiddenHits.push({ line: idx + 1, key: currentKey })
+  }
+
+  return { forbiddenHits, disabledLiteralHits }
+}
+
 export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null, hostLibText = undefined, hostInfo = undefined } = {}) {
   const root = path.resolve(pluginDir)
   const pkgPath = path.join(root, 'package.json')
@@ -203,23 +313,35 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   }
 
   // 核心 peer 依赖防污染检查（吸纳 DSH-0.2.1-J1-01 / J1-18）：
-  // cordis, schemastery, @deepseek-ai/dsh 必须在 peerDependencies 或仅 devDependencies，
-  // 绝不能在 dependencies 中，否则会引发 vendored 多实例污染与符号分裂。
+  // 1. cordis、@deepseek-ai/cordis、@deepseek-ai/dsh 与未加作用域的裸 schemastery 在 dependencies 中保持 P0 阻断；
+  // 2. 已加作用域的 @deepseek-ai/schemastery 在 Cordis 4.1+ 通过 Standard Schema 校验配置，不会仅因重复安装触发 instanceof 失效，降为 P1 契约建议。
   if (pluginForm && pkg.dependencies && typeof pkg.dependencies === 'object') {
-    const PEER_ONLY_PKGS = new Set(['cordis', 'schemastery', '@deepseek-ai/dsh', '@deepseek-ai/cordis', '@deepseek-ai/schemastery'])
-    const polluted = Object.keys(pkg.dependencies).filter((d) => PEER_ONLY_PKGS.has(d))
-    if (polluted.length > 0) {
+    const STRICT_PEER_PKGS = new Set(['cordis', 'schemastery', '@deepseek-ai/dsh', '@deepseek-ai/cordis'])
+    const strictPolluted = Object.keys(pkg.dependencies).filter((d) => STRICT_PEER_PKGS.has(d))
+    if (strictPolluted.length > 0) {
       report.findings.push({
         dimension: 'resilience',
         severity: 'HIGH',
         priority: 'P0',
         file: 'package.json',
-        title: `核心 Peer 依赖被错误声明在 dependencies 中 (${polluted.join(', ')})`,
+        title: `核心 Peer 依赖被错误声明在 dependencies 中 (${strictPolluted.join(', ')})`,
         detail:
-          'cordis、schemastery 与 @deepseek-ai/dsh 应声明在 peerDependencies（或 devDependencies 用于单测）。' +
-          '声明在 dependencies 会导致包管理器安装私有副本，运行时出现多实例分裂与类型断言失效（DSH-0.2.1-J1-01 / J1-18）。',
+          'cordis、@deepseek-ai/cordis 与 @deepseek-ai/dsh 应声明在 peerDependencies（或 devDependencies 用于单测），在 dependencies 中会导致多实例符号分裂与服务隔离异常；裸包名 schemastery 为上游已废弃包名，请迁移至 @deepseek-ai/schemastery（DSH-0.2.1-J1-01 / J1-18）。',
       })
       deduct('resilience', 50, 20)
+    }
+
+    if (Object.hasOwn(pkg.dependencies, '@deepseek-ai/schemastery')) {
+      report.findings.push({
+        dimension: 'resilience',
+        severity: 'MEDIUM',
+        priority: 'P1',
+        file: 'package.json',
+        title: '宿主共享依赖 @deepseek-ai/schemastery 建议移至 peerDependencies',
+        detail:
+          '按宿主发布规范（docs/user/develop/basic/publish.md），@deepseek-ai/schemastery 属于宿主共享包，建议放在 peerDependencies 与 devDependencies，避免插件私装重复副本及 .volatile() 扩展版本漂移（Cordis 4.1+ 已改用 Standard Schema 校验 Config，不会仅因此触发校验失效）。',
+      })
+      deduct('resilience', 80, 10)
     }
   }
 
@@ -237,21 +359,35 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
     deduct('resilience', 70, 10)
   }
 
-  // 挂载层审计：检查 cordis.patch.yml 是否包含禁止的 !!js 动态表达式
+  // 挂载层审计：检查 cordis.patch.yml 的 !!js 使用边界（仅放行注释、config 子树与引号式 disabled JS 表达式）
   const patchFile = path.join(root, 'cordis.patch.yml')
   if (fs.existsSync(patchFile)) {
     try {
       const patchContent = fs.readFileSync(patchFile, 'utf8')
-      if (patchContent.includes('!!js')) {
+      const { forbiddenHits, disabledLiteralHits } = analyzePatchYamlJs(patchContent)
+      if (forbiddenHits.length > 0) {
+        const hitDesc = forbiddenHits.map((h) => `L${h.line}(${h.key})`).join(', ')
         report.findings.push({
           dimension: 'resilience',
           severity: 'HIGH',
           priority: 'P0',
           file: 'cordis.patch.yml',
           title: '检测到禁止的 !!js 动态配置表达式',
-          detail: 'DSH 加载器要求 patch 元数据必须保持纯静态字面量；使用 !!js 会导致 disabled 判定异常恒真，且在沙箱环境下被直接拒绝。',
+          detail: `cordis-plugin-loader 的 validateOptions 仅允许 config 与 disabled 字段使用表达式，其余条目元数据（id/name/group/inject/isolate/intercept）必须为静态字面量；命中位置: ${hitDesc}。`,
         })
         deduct('resilience', 50, 20)
+      }
+      if (disabledLiteralHits.length > 0) {
+        const hitDesc = disabledLiteralHits.map((h) => `L${h.line}(!!js ${h.expr})`).join(', ')
+        report.findings.push({
+          dimension: 'resilience',
+          severity: 'MEDIUM',
+          priority: 'P1',
+          file: 'cordis.patch.yml',
+          title: 'cordis.patch.yml 的 disabled 使用了非表达式的 !!js 字面量',
+          detail: `disabled 若需静态开关请直接写布尔值 true/false，或使用带引号的 JS 表达式字符串（如 !!js "ctx.get('profileContext')?.name !== 'desktop'"）；命中位置: ${hitDesc}。`,
+        })
+        deduct('resilience', 70, 10)
       }
     } catch {}
   }
@@ -260,6 +396,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   const files = roots.flatMap((r) => findSourceFiles(r))
   const hostLibTextResolved = hostLibText !== undefined ? hostLibText : getHostLibText()
   const hostInfoResolved = hostInfo !== undefined ? hostInfo : findGlobalDsh()
+  const scriptRoles = collectPackageScriptRoles(pkg)
   const clientExternals = new Set([
     ...CLIENT_PLATFORM_MODULES,
     ...(Array.isArray(pkg.dsh?.client?.external) ? pkg.dsh.client.external : []),
@@ -270,14 +407,16 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   const sourceFiles = []
   for (const file of files) {
     const rel = path.relative(root, file)
+    const normRel = rel.split(path.sep).join('/')
     const isClientFile = /(?:^|[\\/])(?:client|web|ui)(?:[\\/]|$)|\.client\.[jt]sx?$|\.tsx$/i.test(rel)
     const source = fs.readFileSync(file, 'utf8')
     const bundled = isCompiledBundle(rel, source)
+    const standaloneCli = isStandaloneCliFile(normRel, source, scriptRoles)
     const scanned = bundled
       ? { imports: extractImportsFast(source), calls: [], memberAccess: [], strings: [] }
       : scanSource(source)
     if (!bundled) {
-      sourceFiles.push({ file: rel.split(path.sep).join('/'), source, lexical: scanned._lexical })
+      sourceFiles.push({ file: normRel, source, lexical: scanned._lexical, standaloneCli })
     }
 
     const callNames = new Set(scanned.calls.map((c) => c.name))
@@ -443,28 +582,33 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
       }
     }
 
-    // 维度 4：生命周期清理（只对插件形态：重载泄漏是 Cordis 宿主语义）
-    const hasListener = chainNames.has('event.on') || callNames.has('on') || callNames.has('setInterval') || chainNames.has('watch')
-    if (pluginForm && hasListener) {
-      // clearTimeout 与 clearInterval 同样是清理标记：白描插件实测，
-      // 子进程超时定时器经 finish() 收口 clearTimeout，旧标记表漏了它仍被报
-      const hasCleanup =
-        memberNames.has('dispose') || callNames.has('clearInterval') || callNames.has('clearTimeout') || callNames.has('off') || chainNames.has('effect.dispose')
-      // effect 判断走状态机（memberAccess）：注释里写 ctx.effect 不算真用了
-      const usesEffect = memberNames.has('effect')
-      if (!hasCleanup && !usesEffect) {
-        report.findings.push({
-          dimension: 'lifecycle',
-          severity: 'MEDIUM',
-          priority: 'P1',
-          file: rel,
-          title: '事件监听或定时器未绑定清理逻辑',
-          detail: 'Cordis 插件重载时未清理的监听器与定时器会泄漏，建议注册进 ctx.effect 或提供 dispose。',
-        })
-        deduct('lifecycle', 65, 15)
+    // 维度 4：生命周期清理（仅适用 Cordis 宿主插件模块，跳过独立 Node CLI / bin 子进程脚本）
+    if (pluginForm && !standaloneCli) {
+      const hasUnmanagedListener =
+        [...chainNames].some((c) => UNMANAGED_LISTENER_CHAINS.has(c)) ||
+        hasUnmanagedDotOnCall(scanned, callNames) ||
+        hasUnmanagedSetInterval(scanned)
+      if (hasUnmanagedListener) {
+        // clearTimeout 与 clearInterval 同样是清理标记：白描插件实测，
+        // 子进程超时定时器经 finish() 收口 clearTimeout，旧标记表漏了它仍被报
+        const hasCleanup =
+          memberNames.has('dispose') || callNames.has('clearInterval') || callNames.has('clearTimeout') || callNames.has('off') || chainNames.has('effect.dispose')
+        // effect 判断走状态机（memberAccess）：注释里写 ctx.effect 不算真用了
+        const usesEffect = memberNames.has('effect')
+        if (!hasCleanup && !usesEffect) {
+          report.findings.push({
+            dimension: 'lifecycle',
+            severity: 'MEDIUM',
+            priority: 'P1',
+            file: rel,
+            title: '事件监听或定时器未绑定清理逻辑',
+            detail: 'Cordis 插件重载时未清理的外部监听（如 process.on / addEventListener / watch）与原生 setInterval 会泄漏，建议注册进 ctx.effect 或提供 dispose。',
+          })
+          deduct('lifecycle', 65, 15)
+        }
       }
 
-      // 维度 4 补强：顶层模块单例状态防泄漏（只对插件入口与插件模块）
+      // 维度 4 补强：顶层模块单例状态防泄漏（与监听检查平级，避免收窄监听器后漏检）
       const topState = source.match(/^(?:let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*(?:null|\[\]|\{\}|new\s+(?:Map|Set)\b)/m)
       if (topState && !memberNames.has('dispose') && !memberNames.has('off') && !chainNames.has('effect.dispose')) {
         report.findings.push({
@@ -605,7 +749,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   // 维度 5：上游常设规则（不随版本变的硬要求）。
   // 与四维分开算、再一起平均：常设规则的命中不该被性能分稀释，也不该反过来淹没版本命中。
   // 只跑机械可判的常设规则（lib/standards.mjs 的表，条数以该表为准），需要意图判断的一律留给 review 车道人工核对。
-  const standardsResult = scanStandards(root, { files: sourceFiles })
+  const standardsResult = scanStandards(root, { files: sourceFiles, pkg })
   report.standards = {
     entry: standardsResult.entry,
     exportNames: standardsResult.exportNames,

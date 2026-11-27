@@ -1,0 +1,13 @@
+{
+  "id": "peer-schemastery-rationale",
+  "source": "外部 PR 反馈 Scorp1o117/dsh-soul-md#29（Cordis 4.1+ Standard Schema 校验配置）",
+  "symptom": "@deepseek-ai/schemastery 写在 dependencies 时触发「类型断言失效」P0 阻断，与 Cordis 4.1+ 使用 Config[\"~standard\"].validate() 的真实机制不符",
+  "rootCause": "plugin-audit 把已加作用域的 @deepseek-ai/schemastery 与 cordis/裸 schemastery 混在同一 P0 规则中并沿用旧版 instanceof 校验假设",
+  "fix": "保持 cordis/@deepseek-ai/cordis/@deepseek-ai/dsh/裸 schemastery 为 P0，将 @deepseek-ai/schemastery 拆分为 P1 契约建议并改引 docs/user/develop/basic/publish.md 与 .volatile() 一致性理由",
+  "check": {
+    "kind": "audit",
+    "args": [],
+    "assert": "report.priorityCounts.P0 === 0 && findings.filter(f => f.priority === 'P1' && f.title.includes('@deepseek-ai/schemastery') && !f.detail.includes('类型断言失效')).length === 1"
+  },
+  "fingerprint": "audit:peer-schemastery-rationale"
+}

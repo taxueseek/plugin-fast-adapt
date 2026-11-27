@@ -1,0 +1,11 @@
+{
+  "name": "fixture-lifecycle-managed-and-cli",
+  "version": "1.0.0",
+  "main": "lib/index.js",
+  "bin": {
+    "demo-cli": "bin/cli.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": "^0.2.2"
+  }
+}

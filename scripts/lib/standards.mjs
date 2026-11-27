@@ -14,6 +14,7 @@
 
 import path from 'node:path'
 import { prepareLexicalView } from './scanner.mjs'
+import { readPackageJson } from './package-json.mjs'
 
 // 代码区判定用的掩码值，与 scanner 内部一致：0/1/2 之外一律按代码处理
 const CODE = 0
@@ -81,9 +82,71 @@ export const STANDARDS_RULES = [
     severity: 'HIGH',
     priority: 'P1',
     rules: 'Waterfall 扩展点（如 tools/pre-execute、tools/execute、agent/pre-step、approval/request 等）属于责任链流水线，监听器入参接收 (...args, next)。监听器执行完毕后必须调用 return next() 或 return await next(...) 将控制权交回流水线。若缺少 next() 调用，将静默切断整条管道，导致后续工具或模型流程失效。',
-    note: '机械判据：只看 `<ctx>.on("<waterfall 事件>", <函数字面量>)` 这一处，取该监听器函数体的配对花括号区间（不是字符窗口），区间内没有裸 `next(` 才报；形参收没收到 `next` 决定报告措辞。函数体写多长都不影响判定——2026-11-06 实测：旧实现的 800 字符窗口把 `next()` 写在监听器第 3300 字符处的合法透传报成断链。`.next(` 与 `?.next(` 是别人身上的同名方法，不算透传（同批实测：dsh-ops 的 `?? next()` 被漏读，而集合迭代的 `it.next()` 会被误读成透传，两个方向都要挡）。第二个实参不是函数字面量（具名引用、调用表达式）不判；箭头函数是表达式体（`=> next()`）不判。',
+    note: '机械判据：只看 `<ctx>.on("<waterfall 事件>", <函数字面量>)` 这一处，取该监听器函数体的配对花括号区间（不是字符窗口），区间内出现代码区裸 `next(` 或把 `next` 作为函数调用实参委托（如 `helper(options, next)`）均算透传；形参收没收到 `next` 决定报告措辞。函数体写多长都不影响判定——2026-11-06 实测：旧实现的 800 字符窗口把 `next()` 写在监听器第 3300 字符处的合法透传报成断链。`.next(` 与 `?.next(` 是别人身上的同名方法，不算透传（同批实测：dsh-ops 的 `?? next()` 被漏读，而集合迭代的 `it.next()` 会被误读成透传，两个方向都要挡）；仅在注释、字符串、`const x = next` 赋值或嵌套函数形参 `(next) => {}` 里出现也不算透传。第二个实参不是函数字面量（具名引用、调用表达式）不判；箭头函数是表达式体（`=> next()`）不判。',
   },
 ]
+
+function normalizeRelPath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '')
+}
+
+function collectExportTargets(node, out) {
+  if (!node) return
+  if (typeof node === 'string') {
+    out.add(normalizeRelPath(node))
+    return
+  }
+  if (typeof node === 'object') {
+    for (const val of Object.values(node)) {
+      collectExportTargets(val, out)
+    }
+  }
+}
+
+/**
+ * 从 package.json 提取 bin 脚本路径与插件对外入口路径，用于区分独立 CLI 子进程脚本与 Cordis 宿主插件模块。
+ * @param {object|null|undefined} pkg package.json 对象
+ * @returns {{ binFiles: Set<string>, entryFiles: Set<string> }}
+ */
+export function collectPackageScriptRoles(pkg) {
+  const binFiles = new Set()
+  const entryFiles = new Set()
+  if (!pkg || typeof pkg !== 'object') return { binFiles, entryFiles }
+
+  if (typeof pkg.bin === 'string') {
+    binFiles.add(normalizeRelPath(pkg.bin))
+  } else if (pkg.bin && typeof pkg.bin === 'object') {
+    for (const val of Object.values(pkg.bin)) {
+      if (typeof val === 'string' && val.trim()) binFiles.add(normalizeRelPath(val))
+    }
+  }
+
+  if (typeof pkg.main === 'string' && pkg.main.trim()) {
+    entryFiles.add(normalizeRelPath(pkg.main))
+  }
+  if (typeof pkg.exports === 'string') {
+    entryFiles.add(normalizeRelPath(pkg.exports))
+  } else if (pkg.exports && typeof pkg.exports === 'object') {
+    collectExportTargets(pkg.exports['.'], entryFiles)
+    collectExportTargets(pkg.exports['./client'], entryFiles)
+  }
+
+  return { binFiles, entryFiles }
+}
+
+/**
+ * 判定源码是否属于独立 Node CLI / bin 脚本（在独立短生命周期子进程中运行，不适用 Cordis 热重载生命周期规则）。
+ * 插件自身的 main / exports 入口即使同时挂在 bin 上，仍受 Cordis 生命周期约束。
+ * @param {string} relFile 相对插件根目录的文件路径
+ * @param {string} source 文件原文
+ * @param {{ binFiles: Set<string>, entryFiles: Set<string> }} roles 角色表
+ * @returns {boolean}
+ */
+export function isStandaloneCliFile(relFile, source, roles) {
+  const norm = normalizeRelPath(relFile)
+  if (roles.entryFiles.has(norm)) return false
+  return roles.binFiles.has(norm) || /^#!.*\bnode\b/.test(source || '')
+}
 
 /** 函数插件的四件套导出名。 */
 export const FUNC_PLUGIN_EXPORTS = ['name', 'inject', 'Config', 'apply']
@@ -172,9 +235,11 @@ export function collectEntryExports(code, mask, lineOf) {
  * @param {{ files?: Array<{ file: string, source: string }> }} [options] 显式给文件（自检用；默认由调用方传 files）
  * @returns {{ findings: Array<object>, scannedFiles: number, entry: string|null, exportNames: string[] }} 检测结果
  */
-export function scanStandards(pluginDir, { files = null, entryFile = null } = {}) {
+export function scanStandards(pluginDir, { files = null, entryFile = null, pkg = null } = {}) {
   const findings = []
   const scanned = files || []
+  const resolvedPkg = pkg || (pluginDir ? readPackageJson(pluginDir) : null)
+  const scriptRoles = collectPackageScriptRoles(resolvedPkg)
   const push = (rule, file, line, extra = {}) => {
     const meta = STANDARDS_RULES.find((r) => r.id === rule)
     findings.push({
@@ -204,9 +269,11 @@ export function scanStandards(pluginDir, { files = null, entryFile = null } = {}
   }
 
   let exportNames = []
-  for (const { file, source, lexical } of scanned) {
+  for (const fileEntry of scanned) {
+    const { file, source, lexical } = fileEntry
     const { code, mask, lineOf } = lexical || prepareLexicalView(source)
     const lines = codeLines(code)
+    const standaloneCli = Boolean(fileEntry.standaloneCli) || isStandaloneCliFile(file, source, scriptRoles)
 
     // 规则 1：模块顶层 await（缩进为 0）
     for (let i = 0; i < lines.length; i += 1) {
@@ -252,12 +319,14 @@ export function scanStandards(pluginDir, { files = null, entryFile = null } = {}
       }
     }
 
-    // 规则 5：外部生命周期资源未闭环注销
-    for (const hit of findUnpairedLifecycleResources(code, mask, lineOf)) {
-      push('lifecycle-unpaired-resource', file, hit.line, {
-        evidence: hit.evidence,
-        detail: `${ruleText('lifecycle-unpaired-resource')} ${hit.why}`,
-      })
+    // 规则 5：外部生命周期资源未闭环注销（独立 Node CLI / bin 脚本运行在自有子进程，跳过热重载清理检查）
+    if (!standaloneCli) {
+      for (const hit of findUnpairedLifecycleResources(code, mask, lineOf)) {
+        push('lifecycle-unpaired-resource', file, hit.line, {
+          evidence: hit.evidence,
+          detail: `${ruleText('lifecycle-unpaired-resource')} ${hit.why}`,
+        })
+      }
     }
 
     // 规则 6：上游 Vendored 依赖未加 @deepseek-ai/ 作用域
@@ -631,11 +700,73 @@ function bodyOpenBrace(code, mask, from, isArrow = false) {
   return null
 }
 
+function hasDirectNextCall(bodySlice, bodyOffset, mask) {
+  for (const hit of bodySlice.matchAll(/\bnext\s*\(/g)) {
+    const absIdx = bodyOffset + hit.index
+    if (!codeAt(mask, absIdx)) continue
+    const before = hit.index > 0 ? bodySlice[hit.index - 1] : ''
+    if (before !== '.') return true
+  }
+  return false
+}
+
+const NON_CALL_PAREN_KEYWORDS = new Set([
+  'if', 'else', 'while', 'for', 'catch', 'switch', 'function',
+  'with', 'return', 'throw', 'yield', 'await', 'typeof', 'void', 'delete', 'case',
+])
+
+function findEnclosingOpenParen(code, mask, baseOffset, localPos) {
+  let parenDepth = 0
+  let bracketDepth = 0
+  let braceDepth = 0
+  for (let i = localPos - 1; i >= 0; i -= 1) {
+    if (!codeAt(mask, baseOffset + i)) continue
+    const ch = code[i]
+    if (ch === ')') parenDepth += 1
+    else if (ch === ']') bracketDepth += 1
+    else if (ch === '}') braceDepth += 1
+    else if (ch === '(') {
+      if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) return i
+      if (parenDepth > 0) parenDepth -= 1
+    } else if (ch === '[') {
+      if (bracketDepth > 0) bracketDepth -= 1
+    } else if (ch === '{') {
+      if (braceDepth > 0) braceDepth -= 1
+    }
+  }
+  return null
+}
+
+function hasDelegatedNextArgument(bodySlice, bodyOffset, mask) {
+  for (const hit of bodySlice.matchAll(/\bnext\b/g)) {
+    const absIdx = bodyOffset + hit.index
+    if (!codeAt(mask, absIdx)) continue
+    const prevNonWs = bodySlice.slice(0, hit.index).match(/(\S)\s*$/)?.[1] || ''
+    const nextNonWs = bodySlice.slice(hit.index + 4).match(/^\s*(\S)/)?.[1] || ''
+    if ((prevNonWs !== '(' && prevNonWs !== ',') || (nextNonWs !== ',' && nextNonWs !== ')')) continue
+
+    const openParen = findEnclosingOpenParen(bodySlice, mask, bodyOffset, hit.index)
+    if (openParen === null) continue
+    const beforeParen = bodySlice.slice(0, openParen).replace(/\s+$/, '')
+    if (!beforeParen || !/[\w$\])]$/.test(beforeParen)) continue
+    const trailingWord = beforeParen.match(/([A-Za-z_$][\w$]*)$/)?.[1]
+    if (trailingWord && NON_CALL_PAREN_KEYWORDS.has(trailingWord)) continue
+
+    const closeParen = matchingParen(bodySlice, mask.subarray(bodyOffset, bodyOffset + bodySlice.length), openParen)
+    if (closeParen === null) continue
+    const afterParen = bodySlice.slice(closeParen + 1).trimStart()
+    if (afterParen.startsWith('=>') || afterParen.startsWith('{')) continue
+    return true
+  }
+  return false
+}
+
 /**
- * 找监听了 Waterfall 扩展点但未调用 next() 的断链隐患。
+ * 找监听了 Waterfall 扩展点但未调用或委托 next() 的断链隐患。
  *
- * 作用域按函数体边界取，不按字符窗口：`next()` 出现在监听器自己的函数体里才算透传，
- * 写在第 3300 个字符处同样算数（旧实现只看监听器后 800 字符，实测把合法透传报成断链）。
+ * 作用域按函数体边界取，不按字符窗口：`next()` 或实参委托（如 `helper(options, next)`）
+ * 出现在监听器自己的函数体代码区里才算透传，写在第 3300 个字符处同样算数（旧实现只看监听器后 800 字符，
+ * 实测把合法透传报成断链）。
  * 第二个实参不是函数字面量时不判：具名引用（`ctx.on('x', handler)`）连匹配都进不来，
  * 调用表达式（`ctx.on('x', makeHandler())`）由箭头分支的 `=>` 前瞻挡掉。
  * @param {string} code 文本
@@ -680,17 +811,16 @@ export function findBrokenWaterfallListeners(code, mask, lineOf) {
     const bodyEnd = matchingBrace(code, mask, bodyStart)
     if (bodyEnd === null) continue
 
-    const hasNextParam = /(?:^|[,(\s])next\s*(?:[,)=\s]|$)/.test(params)
-    // 只看裸 `next(`：`.next(` 与 `?.next(` 是别人身上的同名方法，不算透传
-    // （2026-11-06 实测：dsh-ops 的 `?? next()` 被 `\bnext\s*\(` 漏读，
-    //  而对象迭代器的 `it.next()` 会被同一条读成透传——两个方向都得挡）
-    if ([...code.slice(bodyStart + 1, bodyEnd).matchAll(/\bnext\s*\(/g)].some((hit) => {
-      const before = hit.index > 0 ? code.slice(bodyStart + 1 + hit.index - 1, bodyStart + 1 + hit.index) : ''
-      return before !== '.'
-    })) continue
+    const hasNextParam = /(?:^|[,(\s])next\s*(?:[,)=:\s]|$)/.test(params)
+    const bodyOffset = bodyStart + 1
+    const bodySlice = code.slice(bodyOffset, bodyEnd)
+    // 只看代码区里的裸 `next(` 或实参委托（如 `iot.stream(options, next)`）：
+    // `.next(` 与 `?.next(` 是别人身上的同名方法，不算透传；注释/字符串/赋值/嵌套形参不算透传。
+    if (hasDirectNextCall(bodySlice, bodyOffset, mask)) continue
+    if (hasNextParam && hasDelegatedNextArgument(bodySlice, bodyOffset, mask)) continue
 
     const why = hasNextParam
-      ? '监听器形参收了 `next`，但函数体内没有调用 `next(`——流水线会在这一步静默停住，后续监听器与宿主默认行为都不再执行。'
+      ? '监听器形参收了 `next`，但函数体内没有调用或委托 `next`——流水线会在这一步静默停住，后续监听器与宿主默认行为都不再执行。'
       : '监听器的形参里没有 `next`——waterfall 扩展点的监听器必须接收并调用 `next()`，否则责任链在这里断开。'
     hits.push({ line, event: eventName, evidence, why })
   }
