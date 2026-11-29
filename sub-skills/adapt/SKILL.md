@@ -109,10 +109,12 @@ typecheck 的两种跳过要分清：**工具链缺失**（runner 不在 PATH，
 
 ```sh
 node scripts/run-log.mjs list [--limit 20]                    # 最近运行一览（含工具版本@commit）
-node scripts/run-log.mjs show <id|--latest>                   # 单次全文
+node scripts/run-log.mjs show <id|--latest>                   # 单次全文（--latest 指最近一次全量运行）
 node scripts/run-log.mjs sanitize <id|--latest> [--out 文件]  # 脱敏后才可外发
 node scripts/run-log.mjs doctor [--logs <目录>]               # 运行日志 × 宿主启动日志交叉核对
 ```
+
+会出结论的入口都留痕，不只是 `run.mjs`：`plugin-audit.mjs`（`[体检]`）、宿主内冒烟子命令（`[冒烟]`）、`env-doctor.mjs`（`[环境]`）、`fleet-sweep.mjs`（`[巡检]`，一次巡检一条，不逐插件写）。`code-scan`、`quick-smoke`、`standards-scan` 是 `run.mjs` 的零件，单独跑不记。这些记录没有走完整的「扫描→冒烟→typecheck」链，所以账本直通、`doctor` 交叉核对、`show/sanitize --latest` 都只认 `run.mjs` 的记录——`list` 里较新的体检记录不会顶掉它。任何入口带 `DSH_PFA_NO_LOG=1` 运行都不写。
 
 `doctor` 的判定：宿主日志干净且最近一次 run 扫描跑过，则状态一致；宿主日志干净但扫描没跑（`host-log-clean-scan-unknown`），代码侧未核查，看 `scan.reason`；宿主报了它而最近一次扫描干净，嫌疑在装载/挂载/环境侧，转 `../diagnose/SKILL.md` 看 activation 双半；两边都有问题先按运行日志的命中清代码。日志不出本机，对外反馈前必须先 `sanitize`（home 前缀转 `~`、用户名转 `<user>`、机器名转 `<host>`、邮箱转 `<email>`，目录结构保留）。`--offline` 跳过 guide-sync 供自检零网络用。
 

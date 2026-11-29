@@ -39,6 +39,8 @@ function dshDir() {
 // 后半段的覆盖层、共享农场等检查复用，一并从这里取。
 import { findGlobalDsh, readPackageJson, candidateGlobalRoots } from './lib/host-discovery.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { RETIRED_PACKAGES } from './lib/upstream-packages.mjs'
+import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
 export { findGlobalDsh, candidateGlobalRoots }
 
 // ── profiles 覆盖层 ────────────────────────────────────────────────────────
@@ -114,12 +116,8 @@ function scanOverlay(profile, globalVersion) {
   return findings
 }
 
-// 上游已移除、不该再出现在覆盖层的包
-const RETIRED_PACKAGES = new Set([
-  '@deepseek-ai/dsh-client-runtime',
-  '@deepseek-ai/dsh-settings',
-  '@deepseek-ai/dsh-report',
-])
+// 上游已移除、不该再出现在覆盖层的包：真源在 lib/upstream-packages.mjs
+// （与 plugin-audit 的「强 import 判据」共用同一张去留表）
 
 // 版本号跟随宿主走的套件子包（用于识别跨 minor 脱节）
 const DSH_SUITE_PACKAGES = new Set([
@@ -805,6 +803,7 @@ export function summarizeEnvironment(report) {
 const ENV_USAGE = '用法: node scripts/env-doctor.mjs [<插件目录>] [--brief|--full]'
 
 if (isMainEntry(import.meta.url)) {
+  const cliStartedAt = Date.now()
   const argv = process.argv.slice(2)
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stderr.write(`${ENV_USAGE}\n  --brief  省略 patch 行原文、截断进程命令（日常诊断用，体积约降 94%）\n  --full   默认，输出完整报告\n`)
@@ -818,6 +817,27 @@ if (isMainEntry(import.meta.url)) {
   const brief = argv.includes('--brief')
   const target = argv.find((a) => !a.startsWith('-')) || process.cwd()
   const report = probeEnvironment(target)
+
+  // 结论留痕（kind=doctor）：环境探测也进运行日志，回答「那天宿主是哪版、有没有
+  // 幽灵宿主和覆盖层残留、目标插件启用就绪是哪一档」。目录不是插件时没有具体插件，
+  // 文件名用 env。只记结论计数，不记 200+ 行的已装插件条目与 patch 原文。
+  writeRunLog({
+    kind: RUN_KIND.DOCTOR,
+    time: new Date().toISOString(),
+    durationMs: Date.now() - cliStartedAt,
+    plugin: report.target?.package ? { name: report.target.package, version: report.target.version, dir: report.target.dir } : null,
+    subject: report.target?.package ? null : 'env',
+    ...toolStamp(),
+    host: { version: report.globalDsh?.version ?? report.desktopApp?.hostVersion ?? null },
+    doctor: {
+      ghostHost: report.ghostHost?.verdict ?? null,
+      overlayFindings: report.overlayFindings?.length ?? 0,
+      sharedFarmBroken: report.sharedFarmFindings?.brokenCount ?? 0,
+      falseGreen: report.falseGreen?.count ?? 0,
+      activation: report.activation?.verdict ?? null,
+      desktopMismatch: report.desktopApp?.mismatch ?? null,
+    },
+  })
   printJson(brief ? summarizeEnvironment(report) : report)
 
   const overlayCount = report.overlayFindings.length

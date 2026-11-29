@@ -25,6 +25,8 @@ import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { HOST_PRESENCE } from './lib/run-states.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { findUnknownFlag, usageError } from './lib/usage.mjs'
+import { RISKY_IMPORTS } from './lib/upstream-packages.mjs'
+import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
 
 const STANDARDS_RULES_LENGTH = STANDARDS_RULES.length
 // 编译/打包后的巨型产物（如 lib/client.js 4.9MB/12.8 万行 esbuild 捆绑包，或压缩单行包）：
@@ -54,13 +56,8 @@ function extractImportsFast(source) {
   return imports
 }
 
-// 上游已移除或非核心、不该被普通插件强 import 的包
-const RISKY_IMPORTS = new Set([
-  '@deepseek-ai/dsh-client-runtime',
-  '@deepseek-ai/dsh-settings',
-  '@deepseek-ai/dsh-report',
-  '@deepseek-ai/dsh-session-query',
-])
+// 上游已移除或非核心、不该被普通插件强 import 的包：真源在 lib/upstream-packages.mjs
+// （与 env-doctor 的「覆盖层残留」共用同一张去留表，上游再移除一个包只改那里）
 
 // 浏览器端共享模块表（由前端 ModuleLoader / PLATFORM_MODULES 在浏览器运行时提供，
 // 物理上不作为 Node 包存在于 @deepseek-ai/dsh/node_modules 下）
@@ -795,6 +792,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
 }
 
 if (isMainEntry(import.meta.url)) {
+  const cliStartedAt = Date.now()
   const args = process.argv.slice(2)
   // 拼错的开关此前被静默吞掉，照常对 cwd 跑体检（2026-11-29 实测）。
   // --guide 后面的三个位置参数不以 - 开头，不受影响。
@@ -834,6 +832,27 @@ if (isMainEntry(import.meta.url)) {
     process.stderr.write(`执行异常: ${err.message}\n`)
     process.exit(1)
   }
+
+  // 结论留痕（kind=audit）：单独跑体检也进运行日志，回答「哪天用哪版工具给哪个插件
+  // 打了几分」。只留结论与 P0/P1 条目标题，不带长证据文本。这类记录没有跑完整
+  // 代码扫描与冒烟，run.mjs 的账本直通与 run-log doctor 都不认它（见 lib/runlog.mjs）。
+  const auditedDir = path.resolve(targetDir || process.cwd())
+  const at = report.plugin.lastIndexOf('@')
+  writeRunLog({
+    kind: RUN_KIND.AUDIT,
+    time: new Date().toISOString(),
+    durationMs: Date.now() - cliStartedAt,
+    plugin: { name: report.plugin.slice(0, at), version: report.plugin.slice(at + 1), dir: auditedDir },
+    ...toolStamp(),
+    host: { version: findGlobalDsh()?.version ?? null },
+    audit: { overallScore: report.overallScore, scores: report.scores, priorityCounts: report.priorityCounts, scannedFiles: report.scannedFiles, targetForm: report.targetForm },
+    // --guide 形态顺带跑了代码扫描：命中数照实带，但「critical/high 合计」是 run.mjs
+    // 的派生口径，这里不另算一份，留 null。
+    scan: scanResult ? { findingCount: scanResult.findingCount ?? scanResult.findings?.length ?? 0, bySeverity: scanResult.bySeverity ?? null } : null,
+    blockers: report.findings
+      .filter((f) => f.priority === 'P0' || f.priority === 'P1')
+      .map((f) => ({ priority: f.priority, dimension: f.dimension, severity: f.severity, file: f.file, title: f.title })),
+  })
 
   if (compactFlag) {
     // --compact 是机器可读通道：peer 修补建议走 stderr，stdout 只出 JSON

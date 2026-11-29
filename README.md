@@ -4,9 +4,9 @@
 
 **Keep your DeepSeek Harness plugins working across every host upgrade.**
 
-When DSH updates, plugins often break silently due to SDK shifts, leftover cache files, or outdated configs. `plugin-fast-adapt` checks your environment, scans your plugin code directly against official upgrade guides, verifies fixes with millisecond in-memory tests, and scaffolds new plugins from scratch — with **zero external dependencies** and **321 built-in checks**.
+When DSH updates, plugins often break silently due to SDK shifts, leftover cache files, or outdated configs. `plugin-fast-adapt` checks your environment, scans your plugin code directly against official upgrade guides, verifies fixes with millisecond in-memory tests, and scaffolds new plugins from scratch — with **zero external dependencies** and **334 built-in checks**.
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#dependencies) [![Self-test](https://img.shields.io/badge/self--test-321%20passing-brightgreen.svg)](#dependencies)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#dependencies) [![Self-test](https://img.shields.io/badge/self--test-334%20passing-brightgreen.svg)](#dependencies)
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) · Latest field-verified: **DSH `0.2.2-rc.5`** (18 official guide versions) · [Safety posture](#safety-posture)
 
@@ -74,7 +74,7 @@ Plugin my-plugin@1.2.0 × Host 0.2.2-rc.5 (window 0.2.1-rc.1 → 0.2.2-rc.4)
 | Silent post-upgrade failures | Manual log & overlay hunting | `doctor` proves `ghostHost` (running old process), `falseGreen` (broken `tsconfig` paths), and stale overlays (`env-heal` moves to `.trash/`) |
 | Multi-plugin / Web + APP governance | Inspect plugins one by one | `fleet` sweeps Web, Desktop (`app.asar`), active processes & workspace in one lifecycle matrix, with `--apply-compat` & `--pr-ready` |
 | Authoring a new plugin | Copy boilerplate & guess naming rules | `new` scaffolds 5 runnable forms (`tool` / `hook` / `service` / `config` / `llm-adapter`) with real base-class load checks & `write-gate` |
-| Portability & trust | Heavy toolchain, hidden writes | **0 external dependencies** (Node 20.11+ built-ins + `git`/`npm`), macOS / Linux / Windows / Termux / containers, **321 offline assertions** |
+| Portability & trust | Heavy toolchain, hidden writes | **0 external dependencies** (Node 20.11+ built-ins + `git`/`npm`), macOS / Linux / Windows / Termux / containers, **334 offline assertions** |
 
 ## Four lanes
 
@@ -240,10 +240,10 @@ No TypeScript, no AST library, no HTTP client. Runs on Node 20.11+ (`import.meta
 Self-test:
 
 ```sh
-npm test   # node scripts/self-test.mjs, 321 assertions
+npm test   # node scripts/self-test.mjs, 334 assertions
 ```
 
-Contributors should enable the pre-commit gate (one time): `git config core.hooksPath .githooks` — every commit runs the self-test, so a forgotten downstream sync is caught at commit time.
+Contributors should enable the pre-commit gate (one time): `git config core.hooksPath .githooks` — every commit runs the self-test, so a forgotten downstream sync is caught at commit time. After adding or removing test cases run `npm run docs:sync`, which writes the assertion count back into SKILL.md and the three READMEs (the only place that number is written).
 
 Covers scanner false positives (names in comments and strings are not hits), false negatives, version heuristics, replacement-pair recognition, end-to-end findings (with guide file + line provenance anchors), dual-source seam-query verdicts (agree-removed / host-still-present disagreement / honest no-record), run-log × host-log cross-checks, the --real-smoke bridge tier (fail → exit 2 with a next-step pointer), the upstream-watch exit codes, the sync commit-command suggestion (adds only the synced path), SOP reference integrity, dist-tags cache states, smoke verification (including the undeclared-inject contract rejection), the four-dimension audit (including peer patches), activation diagnostics, ghost-host four states (stale/ok/unknown/no-running-host) with disk-time provenance, tsconfig paths fake green (extends chains, JSONC comments, wildcard prefixes, non-host aliases downgraded), the plugin scaffolder (all five forms, naming-projection grammar, smoke closure, patch-layer recognizability, invalid-input and non-empty-target rejection), the write gate (hard-gate interception, soft metrics never overrule, skip semantics, scaffold handoff), log diagnosis, downstream-sync drift checks plus a real-machine zero-drift gate, cache-root injection (the self-test never writes the real user cache), one-time run-log ledger migration (legacy `~/.cache` root moves to `~/.local/state`), a self-test size gate, a scanner performance gate, full incident-fixture regression (`fixtures/` cross-checked against `references/incident-ledger.md`, with both sides of every tightened criterion pinned), a single-source state-vocabulary check (`lib/run-states.mjs`), and a doc-layering check (process reports are archived under `docs-local/archive/` and never enter the skill surface). The self-test itself is zero-network and zero-dependency, and runs on any machine.
 
@@ -255,7 +255,7 @@ To gate your own plugin's repository at commit time (smoke/typecheck as hard gat
 | --- | --- |
 | `scripts/cli.mjs` | npm CLI entry (`npx plugin-fast-adapt doctor\|fleet\|check\|new`), keeps `<plugin-dir>` forwarding to run.mjs |
 | `scripts/run.mjs` | One-command orchestration of the full chain (env → version → guide → scan → audit → smoke → typecheck), unified report plus a local run log; derives scan windows from `dshReleases`, supports `--profile <web\|desktop>` host anchoring, pure-JS `check`/`typecheck`, `--run-tests`, `--strict`, and `--real-smoke` cold boot |
-| `scripts/run-log.mjs` | Run-log viewing (list/show), cross-checking (doctor: run logs × host startup logs) and sanitised export (sanitize) |
+| `scripts/run-log.mjs` | Run-log viewing (list/show), cross-checking (doctor: run logs × host startup logs) and sanitised export (sanitize); `list` also shows standalone `plugin-audit` / `env-doctor` / `fleet-sweep` runs, tagged and kept out of the fast-pass ledger and `doctor` |
 | `scripts/seams.mjs` | Seam query: dual-source verdict for one package/API symbol across official guide anchors and the local host install; prefers the managed default-branch snapshot when no explicit guide root is given |
 | `scripts/scaffold.mjs` | Scaffold a plugin from zero: one command emits a runnable plugin in any of the five forms (package.json invariants + complete form entry + patch layer + naming projections), verified on creation |
 | `scripts/write-gate.mjs` | Gate a finished plugin: orchestrates smoke + activation readiness + four-dimension audit + official-guide scan into a birth certificate; only three hard gates auto-judge, soft metrics pass through untouched |
@@ -273,6 +273,7 @@ To gate your own plugin's repository at commit time (smoke/typecheck as hard gat
 | `scripts/fleet-sweep.mjs` | Fleet-wide governance and inspection with a matrix board and JSON report; skips `tmp/` and `fixtures/`, supports `--profile` filtering and `--dedupe` by realpath; `--apply-compat` backs up before batch-writing ledgers, `--pr-ready` shortlists plugins safe to PR upstream (APP judged via `app.asar` bundled packages) |
 | `scripts/log-doctor.mjs` | One-command diagnosis of `~/.dsh/logs/` (startup header / failed plugins / waiting services / signal summary) |
 | `scripts/sync-skill.mjs` | Sync the skill surface to a downstream skill directory; `--check` reports drift |
+| `scripts/sync-doc-count.mjs` | Writes the self-test assertion count into SKILL.md and the three READMEs (`npm run docs:sync`); the only place that number is written |
 | `scripts/self-test.mjs` | Self-test |
 | `scripts/lib/scanner.mjs` | Lexical scanner and version comparison (zero-dependency) |
 | `scripts/lib/guide-parser.mjs` | Official guide parsing and anchor extraction |

@@ -65,6 +65,16 @@
 
 同日顺带对齐一处文档与行为的落差：README 写「Node 22.13+，类型剥离默认关闭」，但 scanner 静态导入 `stripTypeScriptTypes`，Agent 运行时自带的 Node 20.x 上整包加载即抛 `SyntaxError`。改为用到才取，`engines` 下限改为默认路径的真实下限 `>=20.11`。
 
+## 2026-11-29 第二批（三处「同一事实记在多处」，回归用例在 scripts/self-test/runlog.test.mjs 与 docs.test.mjs）
+
+上一批的共同形状是「修法停在调用点」；这一批的共同形状是**同一个事实被抄在多处，靠人记得一起改**。三处都收成单一来源，并各加一道门禁。这批的缺陷不是线上报出来的，是通读本机 108 条运行台账与四份文档的修改次数翻出来的，所以不进上面的夹具表（没有可切片的扫描误报），记在这里。
+
+- **运行日志的记录种类**。台账里只有 `run.mjs` 与宿主内工具写过：单独跑 `plugin-audit` / `env-doctor` / `fleet-sweep` 不留痕，v0.5.4、v0.5.5 两轮发布的「实测」在台账里完全不可见。铺开日志时先堵了一个洞：所有记录进同一份 `index.jsonl`，而 `run.mjs` 的极速路径靠 `getLatestSuccessfulRun` 找「上次全量通过」——一条只做了体检的记录，`scan` 不是 error、`criticalOrHigh` 是 null（当 0 算），在旧判据下满足全部成功条件。现在记录带 `kind`（run / audit / smoke / doctor / fleet），出结论的入口都留痕，极速路径、`doctor` 交叉核对、`show/sanitize --latest` 只认 run；单阶段工具（code-scan、quick-smoke、standards-scan）是 run 的零件，单独跑不记。回归=runlog.test.mjs「极速路径只认全量运行」「交叉核对只看全量运行」「三个入口都留痕」「宿主内记录带种类」。
+- **日志写入的两个静默丢失**（铺开日志时被自检撞出来）。其一，文件名是毫秒时间戳加插件名，同一插件同一毫秒连写两条会重名，后一条覆盖前一条的明细，索引却留着两行——两行指向同一份内容。其二，带 scope 的包名（`@a/b`）直接拼进路径会落进不存在的子目录，整条日志被 catch 吞掉；本机台账 108 条里没有任何带 scope 的插件，与此吻合（无法直接证明，被吞的日志不留痕）。修法=重名加序号、文件名只留安全字符。回归=runlog.test.mjs「同一毫秒连写」「带 scope 的包名」。
+- **自检曾会往真实台账里写**。自检里有三处直接拉起 `fleet-sweep` / `plugin-audit` 子进程且不隔离日志目录，日志铺开后每跑一次 `npm test`（含提交前钩子）就往用户台账塞记录。修法=在自检入口统一把 `DSH_PFA_RUNS_DIR` 指到临时目录（子进程继承），不逐个用例补；末节守卫核对真实台账两处日志根在自检前后行数不变。`DSH_PFA_NO_LOG` 的判定也从宿主内工具收进 `writeRunLog` 一处。
+- **断言数写在四份文档 13 处**。三份 README 各改过 76 次、SKILL.md 64 次，相当一部分只是为了跟上这个数字；旧门禁自己另有一份写法表，徽章与英文简介的「N built-in checks」不在其中——rebase 后简介写着 313 而门禁是绿的。现在 `lib/doc-count.mjs` 只有一张写法表：`sync-doc-count.mjs`（`npm run docs:sync`）用它写，文档门禁用同一张表核对，表外的写法（「自检/断言/assert」附近出现别的数字）同样拦下。回归=docs.test.mjs「断言数同步」「文档里的断言数与实际一致」。
+- **上游包去留状态抄成两份**。env-doctor 的 `RETIRED_PACKAGES` 与 plugin-audit 的 `RISKY_IMPORTS` 有 3 个包重叠，上游再移除一个包时漏改一处就是一类检查失明。收成 `lib/upstream-packages.mjs` 一张带 `removed` 标记的表，两类判据各取子集；门禁扫描非测试代码，这些包名不许再以字面量出现在别处。回归=docs.test.mjs「上游包去留表只有一份」。
+
 ## 待入库（有事故记录、还没切片）
 
 - 扫描根重复报：`src` 与同级 `client`/`web`/`ui` 一并扫，`lib`/`dist` 是构建产物只在没有源码根时退回，否则同一处命中按两份文件重复报（2026-10-25 实录）。

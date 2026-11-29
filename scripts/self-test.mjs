@@ -42,12 +42,21 @@ const SCRIPTS = path.dirname(fileURLToPath(import.meta.url))
 // 此前 types-diff 的 CACHE_ROOT 是模块级常量、无注入点，`签名本地缓存存取闭环`
 // 会去写 ~/.cache，在只读 HOME 或沙箱里直接 EPERM 失败，同一份自检在别的机器上
 // 又是绿的。这里在 import 各节之前就改环境变量，缓存根每次调用时求值。
+//
+// 运行日志根同理，而且在入口处统一隔离而不是逐个用例补：自检会拉起
+// fleet-sweep / plugin-audit 等子进程，2026-11-29 起这些入口也写日志，继承的
+// 环境变量就是它们的隔离手段。个别用例自行注入或删除该变量后本进程会回到
+// 默认根——末节的守卫核对「真实台账两处日志根在自检前后行数不变」。
 const SELF_TEST_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-cache-'))
+const SELF_TEST_RUNS = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-runs-'))
 process.env.DSH_PFA_CACHE_DIR = SELF_TEST_CACHE
+process.env.DSH_PFA_RUNS_DIR = SELF_TEST_RUNS
 process.on('exit', () => {
-  try {
-    fs.rmSync(SELF_TEST_CACHE, { recursive: true, force: true })
-  } catch {}
+  for (const dir of [SELF_TEST_CACHE, SELF_TEST_RUNS]) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {}
+  }
 })
 
 // 用例登记与运行已抽到 scripts/self-test/harness.mjs；章节按节拆到同目录的
@@ -73,6 +82,8 @@ import './self-test/fixtures.test.mjs'
 import './self-test/cli.test.mjs'
 import './self-test/cli-contract.test.mjs'
 import './self-test/lexer.test.mjs'
+// 本节放最后：里面的守卫要等前面所有用例跑完才核对真实台账有没有被写。
+import './self-test/runlog.test.mjs'
 
 process.stderr.write('plugin-fast-adapt 自检\n\n')
 
@@ -2178,4 +2189,10 @@ test('扫描器对触点密集大文件保持线性（性能回归门）', () =>
 
 // 登记与运行都在 harness.mjs；本文件只负责 import 各节 + 跑。
 // 2200 行体积门禁盯的是本文件——超了就按节继续拆，别往回塞用例。
+// --count-only：只登记不执行，打印断言总数。断言数的唯一消费方是
+// sync-doc-count.mjs（把数字写进文档），文档门禁再核对文档与这里一致。
+if (process.argv.includes('--count-only')) {
+  process.stdout.write(`${tests.length}\n`)
+  process.exit(0)
+}
 await runTests()

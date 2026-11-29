@@ -22,6 +22,7 @@ import { NO_BACKUP, backupBeforeWrite } from './lib/backup.mjs'
 import { diagnoseLogs } from './log-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { usageError } from './lib/usage.mjs'
+import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
 import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
 import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
@@ -731,6 +732,7 @@ export function inspectPluginItem(
 }
 
 export async function runFleetSweep(argv = process.argv.slice(2)) {
+  const startedAt = Date.now()
   const args = parseArgs(argv)
   const envData = probeEnvironment(process.cwd(), { skipTsconfig: true, skipActivation: true })
   const hostInfo = envData.globalDsh
@@ -924,6 +926,36 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     }))
     summary.prBlockedPlugins = prBlockedList.map((p) => ({ name: p.name, version: p.version, dir: p.dir, status: p.prBaseline.status, reason: p.prBaseline.reason }))
   }
+
+  // 结论留痕（kind=fleet）：一次巡检一条，不逐插件各写一条——后者会把一次 37 个
+  // 插件的巡检变成 37 行索引，并把各插件真正的全量运行记录挤出最近窗口。
+  // 明细只带高危条目的首要问题与未构建名单，完整看板在终端输出里。
+  const brokenItems = items.filter((i) => i.healthStatus === HEALTH_STATUS.BROKEN)
+  writeRunLog({
+    kind: RUN_KIND.FLEET,
+    time: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    subject: 'fleet',
+    ...toolStamp(),
+    host: { version: summary.hostVersion },
+    fleet: {
+      counts: { total, healthy, warning, broken },
+      scope: {
+        workspace: scanWorkspace,
+        installed: scanInstalled,
+        profile: args.profile ?? null,
+        dedupe: Boolean(args.dedupe),
+        applyCompat: Boolean(args.applyCompat),
+        prReady: Boolean(args.prReady),
+      },
+      byPlatform: summary.byPlatform,
+      byState: summary.byState,
+      targetVersion: targetVer,
+      desktopHostVersion: summary.desktopHostVersion,
+      broken: brokenItems.map((i) => ({ name: i.name, version: i.version, dir: i.dir, profile: i.profile, issues: i.issues.slice(0, 2) })),
+      unbuilt: items.filter((i) => i.buildStatus === BUILD_STATUS.UNBUILT).map((i) => i.name),
+    },
+  })
 
   if (args.json) {
     printJson(summary)

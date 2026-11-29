@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test, tests } from './harness.mjs'
+import { ASSERTION_COUNT_DOCS, ASSERTION_COUNT_PATTERNS, staleAssertionCounts, applyAssertionCount } from '../lib/doc-count.mjs'
 
 test('车道文档里的命令脚本都在工具根存在，且声明了工具根工作目录', () => {
   // 车道目录以软链别名单独加载时没有 scripts/，旧文档写「在技能根执行」会指向不存在的路径
@@ -49,26 +50,50 @@ test('主技能与两份 README 的脚本清单双向对齐：正文引用的脚
   }
 })
 
-test('文档宣称的断言数与实际一致（防手工漂移）', () => {
-  // 这个数字已漂过两次（49→50→54 都是事后手补）；现在让自检拦住它
+test('文档里的断言数与实际一致（唯一写入口是 npm run docs:sync）', () => {
+  // 这个数字写在四份文档 13 处，此前靠手工同步，漂过不止两次（49→50→54 都是事后手补；
+  // 2026-11-29 英文简介的「313 built-in checks」不在旧门禁的模式里，门禁绿着、数字是错的）。
+  // 现在同步脚本与这条门禁共用 lib/doc-count.mjs 的同一张模式表（直接 import，不另存一份）：
+  //   - 模式表内的写法：数字必须等于自检登记数；
+  //   - 模式表外的写法（「自检/断言/assert」附近出现别的数字）：同样拦下，提示把它加进模式表。
   const root = path.resolve(import.meta.dirname, '..', '..')
-  const docs = ['SKILL.md', 'README.md', 'README.zh-CN.md', 'README.ja.md'].map((f) => path.join(root, f))
   let checked = 0
-  for (const doc of docs) {
-    const text = fs.readFileSync(doc, 'utf8')
-    const numbers = [
-      ...text.matchAll(/(\d+)\s*项断言/g),
-      ...text.matchAll(/(\d+)\s*项自检/g),
-      ...text.matchAll(/(\d+)\s*assertions/g),
-      ...text.matchAll(/(\d+)\s*個のアサーション/g),
-    ].map((m) => Number(m[1]))
-    assert.ok(numbers.length > 0, `${path.basename(doc)} 应写明断言数，否则本断言失去保护对象`)
-    for (const n of numbers) {
-      assert.strictEqual(n, tests.length, `${path.basename(doc)} 宣称 ${n} 项断言，实际 ${tests.length} 项`)
+  const problems = []
+  for (const doc of ASSERTION_COUNT_DOCS) {
+    const text = fs.readFileSync(path.join(root, doc), 'utf8')
+    const mentions = ASSERTION_COUNT_PATTERNS.reduce((n, re) => n + [...text.matchAll(re)].length, 0)
+    assert.ok(mentions > 0, `${doc} 应写明断言数，否则本断言失去保护对象`)
+    checked += mentions
+    for (const s of staleAssertionCounts(text, tests.length)) {
+      problems.push(s.found === null
+        ? `${doc}:${s.line} 「${s.text}」附近有一个不是断言数的数字（实际 ${tests.length} 项）——如果它是在说断言数，把这种写法加进 lib/doc-count.mjs 的 ASSERTION_COUNT_PATTERNS`
+        : `${doc}:${s.line} 写的是 ${s.found} 项，实际 ${tests.length} 项`)
     }
-    checked += numbers.length
   }
-  assert.ok(checked >= 5, `应至少核对 5 处断言数，实际 ${checked} 处`)
+  assert.deepStrictEqual(problems, [], `文档断言数与自检不一致，运行 npm run docs:sync 后重新提交：\n${problems.join('\n')}`)
+  assert.ok(checked >= 12, `四份文档应至少有 12 处断言数落点，实际 ${checked} 处——少了说明模式表漏了一种写法`)
+})
+
+test('断言数同步：同一张模式表既负责写也负责核对，改一个数字只动数字本身', () => {
+  const sample = [
+    '内置 313 项自检，支持命令行。',
+    '**313 built-in checks** and **313 offline assertions**.',
+    '[![自检](https://img.shields.io/badge/自检-313项断言-brightgreen.svg)](#x)',
+    '[![Self-test](https://img.shields.io/badge/self--test-313%20passing-brightgreen.svg)](#x)',
+    'npm test   # node scripts/self-test.mjs, 313 assertions',
+    'セルフテスト 313 個のアサーション。',
+    'Node 20.11+ 内置模块，不相关的数字 2200 与 0.2.2-rc.5 不该被动。',
+  ].join('\n')
+  const { text, changed } = applyAssertionCount(sample, 321)
+  assert.strictEqual(changed, 7, '七种写法各改一处')
+  assert.deepStrictEqual(staleAssertionCounts(text, 321), [], '同步后不应再有不一致')
+  assert.doesNotMatch(text, /313/, '旧数字应全部被替换')
+  assert.match(text, /Node 20\.11\+ 内置模块，不相关的数字 2200/, '不是断言数的数字原样保留')
+  // 模式表外的写法：兜底要能揪出来
+  const unmanaged = staleAssertionCounts('自检共 313 tests', 321)
+  assert.ok(unmanaged.some((s) => s.found === null), '模式表没覆盖的写法应作为「不在模式表里」被报出')
+  // 已经一致时不动文件
+  assert.strictEqual(applyAssertionCount(text, 321).changed, 0)
 })
 
 test('文档安全姿态与常设规则条数对齐代码（防 README 与代码各说各话）', () => {
@@ -201,6 +226,30 @@ function literalUse(src, label, fieldNames, allowedValues) {
   }
   return offenders
 }
+
+test('上游包去留表只有一份：覆盖层残留与强 import 两类判据从同一张表取', async () => {
+  // 此前是两份手抄清单——env-doctor 的 RETIRED_PACKAGES 与 plugin-audit 的
+  // RISKY_IMPORTS，3 个包重叠，上游再移除一个包时漏改一处就是一类检查失明。
+  // 门禁：非测试代码里这些包名只许以字面量出现在去留表本身；别处要用就导入。
+  const root = path.resolve(import.meta.dirname, '..', '..')
+  const read = (f) => fs.readFileSync(path.join(root, f), 'utf8')
+  const { UPSTREAM_PACKAGE_NAMES, RETIRED_PACKAGES, RISKY_IMPORTS } = await import('../lib/upstream-packages.mjs')
+  assert.ok(UPSTREAM_PACKAGE_NAMES.length >= 4, '去留表至少应有此前两份清单的并集')
+  // 两个子集的关系是包含：已移除的包一定也在「不该强 import」里
+  for (const name of RETIRED_PACKAGES) assert.ok(RISKY_IMPORTS.has(name), `已移除的 ${name} 必须同时在强 import 判据里`)
+  assert.ok(RISKY_IMPORTS.size > RETIRED_PACKAGES.size, '非核心包只进 import 判据，不算覆盖层残留——两个子集不该相等')
+
+  const table = read('scripts/lib/upstream-packages.mjs')
+  for (const name of UPSTREAM_PACKAGE_NAMES) assert.ok(table.includes(`'${name}'`), `去留表应含 ${name}`)
+  // 路径统一成正斜杠再比前缀——Windows 上 path.relative 给的是反斜杠
+  const rel = (f) => f.split(path.sep).join('/')
+  const sources = [
+    ...listScriptsRecursive(path.join(root, 'scripts'), root).filter((f) => !rel(f).startsWith('scripts/self-test') && rel(f) !== 'scripts/lib/upstream-packages.mjs'),
+    ...fs.readdirSync(path.join(root, 'lib')).filter((f) => f.endsWith('.js')).map((f) => path.join('lib', f)),
+  ]
+  const copied = sources.flatMap((f) => UPSTREAM_PACKAGE_NAMES.filter((name) => read(f).includes(`'${name}'`)).map((name) => `${rel(f)} 手抄了上游包名 ${name}`))
+  assert.deepStrictEqual(copied, [], `上游包去留状态只在 lib/upstream-packages.mjs 维护，别处改为从那里导入：\n${copied.join('\n')}`)
+})
 
 /** 递归列出 scripts/ 下的 .mjs（相对仓库根），跳过 node_modules 与 tmp。 */
 function listScriptsRecursive(dir, root) {

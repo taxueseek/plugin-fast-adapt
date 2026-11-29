@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | 日本語
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D22.13-blue.svg)](package.json) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#依存関係とセルフテスト) [![Self-test](https://img.shields.io/badge/self--test-321%20passing-brightgreen.svg)](#依存関係とセルフテスト)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D22.13-blue.svg)](package.json) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#依存関係とセルフテスト) [![Self-test](https://img.shields.io/badge/self--test-334%20passing-brightgreen.svg)](#依存関係とセルフテスト)
 
 > **組み込みの安全設計。** 主要な診断・走査コマンド（`env-doctor`、`code-scan`、`plugin-audit`、`log-doctor`、`seams`）は厳格な読み取り専用です（`run-log` も読み取り専用で、`sanitize --out <file>` のみ指定パスへ書き込みます）。`env-heal` はデフォルトで dry-run であり、実行時も直接削除せず `~/.dsh/.trash/` へ退避します。コードの自動修正は機械的に判定可能な 3 種類に限定され、明示的な `--apply` / `--apply-compat` 指定時のみ書き込み、事前に `.pfa-backup/` へバックアップします（`.gitignore` および公開ゲートで誤同梱を防止）。DSH 本体や `~/.dsh` 設定は一切変更せず、デフォルトではローカル環境にアンカーしてネットワーク要求ゼロで動作します。
 
@@ -22,7 +22,7 @@
 | 変更 1 件の検証 | 3,600 秒の実ホストコールドスタート → ミリ秒級のインメモリスモークテスト（未ビルド成果物のハード遮断とホストモジュールのフォールバック付き） |
 | ゴーストホスト | ディスクは新コードなのに実行中プロセスが旧コードを動かしているときに警告（バージョン文字列ではなくプロセス起動時刻を比較） |
 | 偽グリーン検出 | `tsconfig` の `paths` が存在しない checkout を指しているときに警告（ローカルゲートが全緑でも実際には壊れている状態） |
-| セルフテスト | 321 個のアサーション、オフラインで実行可能 |
+| セルフテスト | 334 個のアサーション、オフラインで実行可能 |
 | 外部依存 | 0（Node 組み込みモジュール + `git`/`npm` コマンドのみ） |
 | クロスプラットフォーム | macOS、Linux 標準パス、Termux モバイル、コンテナ環境をネイティブサポート（XDG 準拠） |
 | プラグイン生成 | コマンド 1 つで 5 形態の実行可能プラグインを生成し、生成時点で検証 |
@@ -53,7 +53,7 @@ DSH（DeepSeek Harness）は「すべての機能がプラグインとして存�
 - **クロスプラットフォームとコンテナ対応**：絶対パスのハードコードを排除し、Linux 標準パス（`/usr/lib/node_modules`）、Termux（`$PREFIX/lib/node_modules`）、`npm_config_prefix` に対応。環境変数 `DSH_HOST_PATH` / `DSH_LOCATION` での直接上書きと、XDG キャッシュ仕様の厳格な遵守
 - **検証が安い**：インメモリ Cordis スモークテストはミリ秒から秒で結果を出し、実ホストのコールドスタート不要。実際の証拠が必要なときは `--real-smoke` でクリーンな profile への実インストール・実起動を追加
 - **外部依存ゼロ**：Node 組み込みモジュールと `git`/`npm` コマンドのみ。TypeScript も AST ライブラリも HTTP クライアントも不要
-- **再現可能**：321 個のアサーションをオフラインで実行可能。CI は ubuntu / macOS / Windows の 3 プラットフォームで実行し、タグを打つとリリースプレフライトが走る
+- **再現可能**：334 個のアサーションをオフラインで実行可能。CI は ubuntu / macOS / Windows の 3 プラットフォームで実行し、タグを打つとリリースプレフライトが走る
 - **適応だけではない**：`scaffold.mjs` がコマンド 1 つで 5 形態の実行可能プラグインを生成（実基底クラスでのロード検証付き）、`write-gate.mjs` が完成時に「出生証明書」を発行
 - **サイレント失敗にも判定基準あり**：`ghostHost` はプロセス起動時刻とディスク変更時刻を比較して「ディスクは新版、メモリは旧版」を捕捉。`falseGreen` は `tsconfig` の `paths` が存在しない checkout を指すときの TypeScript のサイレントフォールバックを捕捉。どちらも報告のみで判断を代行せず、証拠は出力に書かれる
 - **限界への誠実さ**：スモークテストの合格 ≠ ホスト互換。この一文はツールの出力自体に書かれている
@@ -244,10 +244,10 @@ TypeScript も AST ライブラリも HTTP クライアントも不要。Node 20
 セルフテスト:
 
 ```sh
-npm test   # node scripts/self-test.mjs、321 個のアサーション
+npm test   # node scripts/self-test.mjs、334 個のアサーション
 ```
 
-開発者はコミット前ゲートの有効化を推奨（1 回だけ）: `git config core.hooksPath .githooks`——コミットのたびにセルフテストが走り、下流同期のし忘れはその瞬間に止められます。
+開発者はコミット前ゲートの有効化を推奨（1 回だけ）: `git config core.hooksPath .githooks`——コミットのたびにセルフテストが走り、下流同期のし忘れはその瞬間に止められます。テストケースを増減したあとは `npm run docs:sync` を実行し、アサーション数を SKILL.md と 3 本の README に書き戻します（この数字を書き込むのはこのスクリプトだけです）。
 
 カバー範囲: スキャナの誤検知なし（コメントと文字列内の同語はヒットしない）、取りこぼしなし、バージョン発見法、置換ペア認識、エンドツーエンドのヒット（公式ガイドのファイル＋行番号の出所アンカー付き）、シーム照会の二重ソース判定（一致して削除済み / ホストに残っていて不一致 / 記録なしは正直に報告）、実行ログ × ホストログの突き合わせ、--real-smoke ブリッジ（fail → 終了コード 2、次の一手を案内）、上流ウォッチの終了コード、同期コミットコマンドの提案（同期パスだけを add して混入を防ぐ）、SOP 参照の完全性、dist-tags キャッシュの 3 状態、スモーク検証（未宣言 inject 契約の阻止を含む）、4 次元監査（peer パッチを含む）、活性化診断、ゴーストホストの 4 状態（stale/ok/unknown/no-running-host）とディスク時刻の出所、tsconfig paths 偽グリーン（extends 継承、JSONC コメント、ワイルドカード接頭辞、非ホスト alias の降格）、プラグインスキャフォールド（5 形態の生成、命名投影の文法、スモーク閉環、マウント層の認識可能性、不正入力と非空ディレクトリの拒否）、作成検査門（ハードゲートの阻止、ソフト指標の越権判定なし、スキップの意味、scaffold との接続）、ログ診断、下流同期ドリフト検査＋実機ゼロドリフトゲート、キャッシュルート注入（セルフテストは実ユーザーキャッシュを書かない）、runlog 台帳ルートの一回限り移行（旧 `~/.cache` ルートを `~/.local/state` へ）、セルフテストのサイズゲート、走査性能回帰ゲート、事故フィクスチャの全量回帰（`fixtures/` と `references/incident-ledger.md` の双方向対帳。締めた判定基準の両側を固定）、状態語彙表の単一真源対帳（`lib/run-states.mjs`）、文書階層の対帳（過程報告はスキル面に入らない）。セルフテスト自体はネットワークゼロ・外部依存ゼロで、どのマシンでも動きます。
 
@@ -259,7 +259,7 @@ npm test   # node scripts/self-test.mjs、321 個のアサーション
 | --- | --- |
 | `scripts/cli.mjs` | npm CLI 入口（`npx plugin-fast-adapt doctor\|fleet\|check\|new`）。`<plugin-dir>` 直接転送も互換維持 |
 | `scripts/run.mjs` | 全チェーンのワンコマンド編成（環境→バージョン→ガイド→走査→監査→スモーク→typecheck）。統一レポートとローカル実行ログを出力。`dshReleases` からの互換ウィンドウ導出、`--profile <web\|desktop>` ホスト固定、純 JS の `check`/`typecheck`、`--run-tests`、`--strict`、`--real-smoke` 実コールドブートに対応 |
-| `scripts/run-log.mjs` | 実行ログの閲覧（list/show）、突き合わせ（doctor：実行ログ × ホスト起動ログ）、サニタイズ書き出し（sanitize） |
+| `scripts/run-log.mjs` | 実行ログの閲覧（list/show）、突き合わせ（doctor：実行ログ × ホスト起動ログ）、サニタイズ書き出し（sanitize）。`list` は単独実行した `plugin-audit` / `env-doctor` / `fleet-sweep` の記録もタグ付きで表示し、高速パスの台帳と `doctor` には含めない |
 | `scripts/seams.mjs` | シーム照会：パッケージ名 / API シンボルの公式ガイドアンカー表とローカルホストの二重ソース判定。明示的なガイドルートがないときはデフォルトブランチの管理スナップショットを優先 |
 | `scripts/scaffold.mjs` | ゼロからプラグイン生成：コマンド 1 つで 5 形態の実行可能プラグインを出力（package.json 不変条件＋形態別の完全入口＋マウント層＋命名投影）。生成時点で検証 |
 | `scripts/write-gate.mjs` | 完成プラグインの検査：スモーク＋活性化準備＋4 次元監査＋公式ガイド走査を編成して「出生証明書」を出す。ハードゲートは 3 つだけ自動判定し、ソフト指標は透過して決めない |
@@ -277,6 +277,7 @@ npm test   # node scripts/self-test.mjs、321 個のアサーション
 | `scripts/fleet-sweep.mjs` | フリート全体の一括管理と巡回。行列ボードと JSON レポートを出力。`tmp/` と `fixtures/` を除外し、`--profile` 絞り込みと `--dedupe` 実パス重複排除に対応。`--apply-compat` は台帳一括書き込みの前にバックアップし、`--pr-ready` は安全に PR 出せるプラグインを選別（APP は `app.asar` 同梱パッケージで判定） |
 | `scripts/log-doctor.mjs` | `~/.dsh/logs/` のホスト障害をワンコマンド解析（startup ヘッダ / 失敗プラグイン / 待ちサービス / シグナル集計） |
 | `scripts/sync-skill.mjs` | スキル面を下流スキルディレクトリへ同期。`--check` でドリフト確認 |
+| `scripts/sync-doc-count.mjs` | セルフテストのアサーション数を SKILL.md と 3 本の README に書き込む（`npm run docs:sync`）。この数字を書き込む唯一の入口 |
 | `scripts/self-test.mjs` | セルフテスト |
 | `scripts/lib/scanner.mjs` | 語彙スキャナ、バージョン比較と semver 範囲判定（依存ゼロ） |
 | `scripts/lib/guide-parser.mjs` | 公式ガイドの解析とアンカー抽出（削除動詞の意味ゲート付き） |

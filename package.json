@@ -39,6 +39,7 @@
   },
   "scripts": {
     "test": "node scripts/self-test.mjs",
+    "docs:sync": "node scripts/sync-doc-count.mjs",
     "run": "node scripts/run.mjs",
     "log": "node scripts/run-log.mjs",
     "release-check": "node scripts/release-check.mjs"
