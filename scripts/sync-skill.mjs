@@ -19,6 +19,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { gitChildEnv } from './lib/proc-env.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { usageError } from './lib/usage.mjs'
 import { fileURLToPath } from 'node:url'
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -135,7 +136,13 @@ function parseArgv(argv) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  const flags = parseArgv(process.argv.slice(2))
+  // parseArgv 对未知开关抛错；在 CLI 边界转成「哪错了 + 用法」而不是一段堆栈
+  let flags
+  try {
+    flags = parseArgv(process.argv.slice(2))
+  } catch (err) {
+    usageError('用法: node scripts/sync-skill.mjs --dest <下游技能目录> [--check|--dry-run]', err.message)
+  }
   if (!flags.dest) {
     process.stderr.write('用法: node scripts/sync-skill.mjs --dest <下游技能目录> [--check|--dry-run]\n')
     process.exit(2)

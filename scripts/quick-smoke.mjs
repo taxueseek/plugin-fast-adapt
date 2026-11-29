@@ -26,6 +26,7 @@ import { printJson, resolveEntryFile, pickExistingEntry } from './lib/scanner.mj
 import { findGlobalDsh } from './env-doctor.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
 // Cordis 内建 mixin 属性（ReflectService 构造时混入 ctx，无需 inject）：
 // reflect.get/set/provide/accessor/mixin、fiber.runtime/effect、registry.inject/plugin、
@@ -330,7 +331,16 @@ export async function runQuickSmoke(pluginRoot) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  const targetDir = process.argv[2] || process.cwd()
+  const argv = process.argv.slice(2)
+  const QUICK_SMOKE_USAGE = '用法: node scripts/quick-smoke.mjs [<插件目录>]   # 默认当前目录；纯内存冒烟，不启动真宿主'
+  if (argv.includes('--help') || argv.includes('-h')) {
+    process.stderr.write(`${QUICK_SMOKE_USAGE}\n`)
+    process.exit(0)
+  }
+  // 以 - 开头的词此前被当成目录名，报「找不到 package.json: …/--xxx/package.json」
+  const unknownFlag = findUnknownFlag(argv, [])
+  if (unknownFlag) usageError(QUICK_SMOKE_USAGE, `未知参数「${unknownFlag}」`)
+  const targetDir = argv[0] || process.cwd()
 
   runQuickSmoke(targetDir)
     .then((result) => {

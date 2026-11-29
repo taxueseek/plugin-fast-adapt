@@ -15,12 +15,17 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22]
+        include:
+          # engines 下限（20.11）是默认路径的真实下限，最低支持版本也要真跑一遍
+          - os: ubuntu-latest
+            node: 20
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - run: npm test
 
   pack-install:

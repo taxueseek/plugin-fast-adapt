@@ -18,6 +18,7 @@ import { printJson } from './lib/scanner.mjs'
 import { DEFAULT_CRASH_DIR, CRASH_REPORT_NAME, listCrashReports, parseCrashReport } from './lib/desktop-app.mjs'
 import { LOG_DOCTOR_VERDICT } from './lib/run-states.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { usageError } from './lib/usage.mjs'
 
 export const DEFAULT_LOGS_DIR = path.join(os.homedir(), '.dsh', 'logs')
 
@@ -324,7 +325,13 @@ function parseArgv(argv) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  const flags = parseArgv(process.argv.slice(2))
+  // parseArgv 对未知开关抛错；在 CLI 边界转成「哪错了 + 用法」而不是一段堆栈
+  let flags
+  try {
+    flags = parseArgv(process.argv.slice(2))
+  } catch (err) {
+    usageError('用法: node scripts/log-doctor.mjs [--logs <目录>] [--limit N] [--pattern <正则>] [--crash-dir <目录>]', err.message)
+  }
   const report = diagnoseLogs({ logsDir: flags.logs, limit: flags.limit, pattern: flags.pattern, crashDir: flags.crashDir })
   printJson(report)
 

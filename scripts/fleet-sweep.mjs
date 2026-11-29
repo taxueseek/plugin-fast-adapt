@@ -14,18 +14,43 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { printJson, isPluginForm } from './lib/scanner.mjs'
+import { printJson, isPluginForm, resolveEntryFile, pickExistingEntry } from './lib/scanner.mjs'
 import { listInstalledPlugins, probeEnvironment } from './env-doctor.mjs'
 import { auditPlugin, peerPatchFor, compatPatchFor } from './plugin-audit.mjs'
 import { readPackageJson, readPackageJsonStrict, probePackageJson } from './lib/package-json.mjs'
 import { NO_BACKUP, backupBeforeWrite } from './lib/backup.mjs'
 import { diagnoseLogs } from './log-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { usageError } from './lib/usage.mjs'
 import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
 import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
 
 const TOOL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// 用法文本只有这一份：--help 打印它，未知参数也打印它（不会再出现帮助里写了、校验里漏了）
+const FLEET_USAGE = [
+  '用法: node scripts/fleet-sweep.mjs [目录...] [选项]',
+  '',
+  '选项:',
+  '  [目录...]          扫描指定工作区目录（默认同时扫描当前工作区与安装环境）',
+  '  --installed        仅扫描本机 DSH profiles 中已安装的插件',
+  '  --workspace        仅扫描本地工作区源码插件',
+  '  --profile <名称>   仅筛选指定 profile（如 web / desktop / desktop-diag2）',
+  '  --dedupe           按真实目录合并同源多 profile 重复条目',
+  '  --web              仅筛选 Web 平台插件',
+  '  --app / --desktop  仅筛选 Desktop (APP) 桌面端插件',
+  '  --running          仅筛选当前正在活跃运行中的插件',
+  '  --disabled         仅筛选已禁用或未启用的插件',
+  '  --adapt            批量评估目标版本准入账本与 Peer 修补建议',
+  '  --apply-compat     对 0 代码破坏性命中的插件自动写入 package.json 兼容账本与 Peer 范围',
+  '  --include-official 包含宿主官方内置 @deepseek-ai/dsh-* 组件',
+  '  --pr-ready         核对非健康工作区插件的 Git/npm 基线，筛出可安全提 PR 的目标',
+  '  --offline          配合 --pr-ready 使用，跳过远端 git ls-remote 与 npm 联网核对',
+  '  --json             输出完整结构化分类 JSON 报告',
+  '  --strict           存在任何 warning 或 broken 时以退出码 2 退出',
+  '  --target <版本>    指定目标宿主版本（默认取本机当前宿主）',
+].join('\n')
 
 function parseArgs(argv) {
   const dirs = []
@@ -67,30 +92,14 @@ function parseArgs(argv) {
     else if (a === '--target') target = argv[++i] ?? null
     else if (a === '--profile') profile = argv[++i] ?? null
     else if (a === '--help' || a === '-h') {
-      process.stdout.write(
-        '用法: node scripts/fleet-sweep.mjs [目录...] [选项]\n\n' +
-          '选项:\n' +
-          '  [目录...]          扫描指定工作区目录（默认同时扫描当前工作区与安装环境）\n' +
-          '  --installed        仅扫描本机 DSH profiles 中已安装的插件\n' +
-          '  --workspace        仅扫描本地工作区源码插件\n' +
-          '  --profile <名称>   仅筛选指定 profile（如 web / desktop / desktop-diag2）\n' +
-          '  --dedupe           按真实目录合并同源多 profile 重复条目\n' +
-          '  --web              仅筛选 Web 平台插件\n' +
-          '  --app / --desktop  仅筛选 Desktop (APP) 桌面端插件\n' +
-          '  --running          仅筛选当前正在活跃运行中的插件\n' +
-          '  --disabled         仅筛选已禁用或未启用的插件\n' +
-          '  --adapt            批量评估目标版本准入账本与 Peer 修补建议\n' +
-          '  --apply-compat     对 0 代码破坏性命中的插件自动写入 package.json 兼容账本与 Peer 范围\n' +
-          '  --include-official 包含宿主官方内置 @deepseek-ai/dsh-* 组件\n' +
-          '  --pr-ready         核对非健康工作区插件的 Git/npm 基线，筛出可安全提 PR 的目标\n' +
-          '  --offline          配合 --pr-ready 使用，跳过远端 git ls-remote 与 npm 联网核对\n' +
-          '  --json             输出完整结构化分类 JSON 报告\n' +
-          '  --strict           存在任何 warning 或 broken 时以退出码 2 退出\n' +
-          '  --target <版本>    指定目标宿主版本（默认取本机当前宿主）\n',
-      )
+      process.stdout.write(`${FLEET_USAGE}\n`)
       process.exit(0)
     } else if (!a.startsWith('--')) {
       dirs.push(path.resolve(a))
+    } else {
+      // 拼错的参数不能静默吞掉（2026-11-29 实测：旧实现在这里无声通过，照常全域扫描）。
+      // 退出码用 1：2 已被「存在 broken」占用，不能与扫描结论撞码。
+      usageError(FLEET_USAGE, `未知参数「${a}」`, 1)
     }
   }
 
@@ -134,11 +143,11 @@ export function checkBuild(pluginRoot) {
   const hasSrc = fs.existsSync(path.join(pluginRoot, 'src'))
   if (!hasTsConfig && !hasSrc) return { ok: true, status: BUILD_STATUS.OK }
 
-  const entryRel =
-    pkg.exports?.['.']?.default ||
-    (typeof pkg.exports?.['.'] === 'string' ? pkg.exports['.'] : null) ||
-    pkg.main ||
-    'lib/index.js'
+  // 入口按 Node 语义解析，与 quick-smoke / env-doctor 共用 scanner 的同一份实现。
+  // 2026-11-29 实录：这里曾自带一份「exports['.'].default → main → lib/index.js」，
+  // 漏了 exports['.'] 的 import/require 分支——已构建好的 exports-only 插件被判
+  // UNBUILT/broken。10-27 在 quick-smoke 修过的同一类误报，换了个调用点又长回来。
+  const entryRel = pickExistingEntry(pluginRoot, pkg, resolveEntryFile(pkg))
   const entryPath = path.resolve(pluginRoot, entryRel)
   if (!fs.existsSync(entryPath)) {
     return { ok: false, status: BUILD_STATUS.UNBUILT, entryRel, reason: `产物缺失: ${entryRel}` }
@@ -166,10 +175,8 @@ export function discoverWorkspacePlugins(roots = [process.cwd()]) {
         const sub = path.join(root, e.name)
         const subPkg = path.join(sub, 'package.json')
         if (fs.existsSync(subPkg)) {
-          try {
-            const pkg = JSON.parse(fs.readFileSync(subPkg, 'utf8'))
-            if (isPluginForm(pkg)) candidates.add(sub)
-          } catch {}
+          // 读 package.json 只走 package-json.mjs（剥 BOM）；带 BOM 的包不算「不是插件」
+          if (isPluginForm(readPackageJson(subPkg))) candidates.add(sub)
         }
         if (e.name === 'packages' || e.name === 'plugins') {
           for (const subEntry of fs.readdirSync(sub, { withFileTypes: true })) {

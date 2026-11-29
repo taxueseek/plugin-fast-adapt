@@ -23,6 +23,7 @@ import { checkPrBaseline } from './lib/pr-gate.mjs'
 import { diagnoseLogs, DEFAULT_LOGS_DIR } from './log-doctor.mjs'
 import { printJson } from './lib/scanner.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
 const args = process.argv.slice(2)
 const command = args[0]
@@ -215,6 +216,19 @@ export function formatPrDraft(runData, { baseline = null } = {}) {
 // CLI（带主模块守卫：被 self-test import 时不执行。isMainEntry 两侧过 realpath，
 // 软链技能根直跑不会静默 no-op——2026-11-21 实测，见 lib/main-entry.mjs 头注）
 if (isMainEntry(import.meta.url)) {
+  // 用法文本只有这一份。旧的一行用法漏了 sanitize 的 --pr-draft/--offline/--force
+  // 与 doctor 的 --limit（代码认、帮助不写），拼错的开关则一路落到「查无此 id」。
+  // 退出码保持 1：2 已被 sanitize 的「PR 守卫拦截」占用。
+  const RUN_LOG_USAGE = [
+    '用法: run-log.mjs list [--limit N]',
+    '      run-log.mjs show <id|路径>',
+    '      run-log.mjs sanitize <id|路径|--latest> [--out 文件] [--pr-draft] [--offline] [--force]',
+    '      run-log.mjs doctor [--logs <目录>] [--limit N]',
+  ].join('\n')
+  const RUN_LOG_FLAGS = ['--latest', '--limit', '--out', '--pr-draft', '--offline', '--force', '--logs']
+  const unknownFlag = findUnknownFlag(args, [...RUN_LOG_FLAGS, '--help', '-h'])
+  if (unknownFlag) usageError(RUN_LOG_USAGE, `未知参数「${unknownFlag}」`, 1)
+  if (command === '--help' || command === '-h' || !command) usageError(RUN_LOG_USAGE, null, command ? 0 : 1)
 if (command === 'list') {
   const limitAt = args.indexOf('--limit')
   const limit = limitAt !== -1 ? Number(args[limitAt + 1]) || 20 : 20
@@ -306,6 +320,5 @@ if (command === 'doctor') {
   process.exit(0)
 }
 
-process.stderr.write('用法: run-log.mjs list | show <id> | sanitize <id|--latest> [--out 文件] | doctor [--logs <目录>]\n')
-process.exit(1)
+usageError(RUN_LOG_USAGE, null, 1)
 }

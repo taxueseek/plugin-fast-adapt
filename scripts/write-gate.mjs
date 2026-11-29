@@ -27,6 +27,7 @@ import { auditPlugin } from './plugin-audit.mjs'
 import { scanPluginFromGuideRoot } from './code-scan.mjs'
 import { syncGuides } from './guide-sync.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { usageError } from './lib/usage.mjs'
 
 // ── 编排 ────────────────────────────────────────────────────────────────────
 
@@ -168,10 +169,17 @@ function parseArgv(argv) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  const { positional, flags } = parseArgv(process.argv.slice(2))
+  const WRITE_GATE_USAGE = '用法: node scripts/write-gate.mjs <插件目录> [--guide <guide-root> [本机版本 目标版本]] [--skip-smoke]'
+  // parseArgv 对未知开关抛错；在 CLI 边界转成「哪错了 + 用法」而不是一段堆栈
+  let parsed
+  try {
+    parsed = parseArgv(process.argv.slice(2))
+  } catch (err) {
+    usageError(WRITE_GATE_USAGE, err.message)
+  }
+  const { positional, flags } = parsed
   if (!positional.length) {
-    process.stderr.write('用法: node scripts/write-gate.mjs <插件目录> [--guide <guide-root> [本机版本 目标版本]] [--skip-smoke]\n')
-    process.exit(2)
+    usageError(WRITE_GATE_USAGE, '缺 <插件目录>')
   }
   runWriteGate(positional[0], {
     guideRoot: flags.guide || null,

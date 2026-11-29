@@ -15,6 +15,7 @@ import path from 'node:path'
 import { printJson } from './lib/scanner.mjs'
 import { probeEnvironment } from './env-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
 const DSH_DIR = path.join(os.homedir(), '.dsh')
 
@@ -54,6 +55,15 @@ export function healOverlays({ dryRun = true } = {}) {
 }
 
 if (isMainEntry(import.meta.url)) {
+  // env-heal 会动文件（--apply）。拼错的参数此前被静默吞掉、照常跑 dry-run 或自愈，
+  // 这里先拦：只认 --apply / --help。用法文本只有这一份。
+  const ENV_HEAL_USAGE = '用法: node scripts/env-heal.mjs [--apply]\n  默认 dry-run 只报告不动手；--apply 才把 critical 覆盖层包移入回收站。'
+  const unknownFlag = findUnknownFlag(process.argv.slice(2), ['--apply', '--help', '-h'])
+  if (unknownFlag) usageError(ENV_HEAL_USAGE, `未知参数「${unknownFlag}」`)
+  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    process.stderr.write(`${ENV_HEAL_USAGE}\n`)
+    process.exit(0)
+  }
   const apply = process.argv.includes('--apply')
   const result = healOverlays({ dryRun: !apply })
   printJson(result)

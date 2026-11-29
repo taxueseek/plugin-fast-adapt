@@ -8,7 +8,15 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { stripTypeScriptTypes } from 'node:module'
+import { createRequire } from 'node:module'
+
+// 类型剥离是可选能力（stripTypes 默认关闭），只有 Node 22.13+ 才有。
+// 不能写成静态 `import { stripTypeScriptTypes }`：ESM 在链接期就解析具名导出，
+// 旧 Node 上整个模块加载失败，连带本工具所有入口一起崩——2026-11-29 实录：
+// Agent 运行时自带的 Node 是 20.x，`node scripts/run-log.mjs list` 直接抛
+// SyntaxError，而 README 写的「类型剥离默认关闭」成了空话。
+// 这里改成用到才取，取不到就给一句能照着做的话。
+const requireNodeModule = createRequire(import.meta.url)
 
 // Node 22.13+ 的类型剥离会打 ExperimentalWarning，扫描器不需要它
 const originalEmitWarning = process.emitWarning
@@ -22,16 +30,32 @@ export const CODE = 0
 export const COMMENT = 1
 export const STRING = 2
 
-// 正则字面量里的 `/` 不是除号。判断「这个 `/` 是正则起点」的启发式：
-// 前一个非空白字符属于「期待表达式」的上下文（运算符、开括号、关键字等）。
-// 反例要挡住：`a / b`（除号，前是标识符）、`x = y / z`（前是标识符）。
-// 这个启发式不完美（正则出现在 `return /x/` 后时前是标识符），但足够覆盖
-// 本仓与插件里的真实形态：正则几乎总出现在 `= (` `,` `[` `!` `&` `|` `?` 之后。
+// 正则字面量里的 `/` 不是除号。判断「这个 `/` 是正则起点」按前一个词法单元定，
+// 不按前一个字符定——ECMAScript 词法本身就是这样分的（表达式位置开 regex 目标）：
+//   1. 前一个非空白字符是运算符/括号/标点 → 期待表达式 → 正则
+//   2. 前一个词是「后面跟表达式」的关键字（return / typeof / case …）→ 正则
+//   3. 其余（前面是标识符、数字、右括号、属性访问）→ 除号
+// 反例要挡住：`a / b`、`x = y / z`（前是标识符）、`obj.return / 2`（return 是属性名）。
 // 2026-11-09 场测实录：不认正则时，检测器源码里的 `/['"]/` 让状态机把后续
 // 三行吞成一个字符串，`process.on(...)` 与 `setInterval(...)` 的真实调用
 // 被误标成代码，本工具自扫报出两处不存在的违规。
+// 2026-11-29 复盘：当时只按字符集修，`return /['"]/.test(s)` 这种「关键字 + 正则」
+// 仍被当成除号，正则里的引号照旧把后面几行吞成字符串——同一个根因留了一半。
+// 关键字知识只在本文件存在一份（standards.mjs 的「关键字加括号不是调用」也从这里取）。
 const REGEX_PRECEDING_CHARS = new Set([
   '=', '(', '[', ',', '!', '&', '|', '?', '{', '}', ';', ':', '+', '-', '*', '%', '^', '~', '<', '>',
+])
+
+/** 后面跟表达式的关键字：这些词之后的 `/` 是正则起点。 */
+export const EXPRESSION_KEYWORDS = new Set([
+  'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void',
+  'do', 'else', 'case', 'yield', 'await', 'throw',
+])
+
+/** 语句关键字：它们后面跟的 `(` 是语法括号，不是函数调用（`if (` 不是名为 if 的调用）。 */
+export const NON_CALL_KEYWORDS = new Set([
+  'if', 'else', 'while', 'for', 'catch', 'switch', 'function',
+  'with', 'return', 'throw', 'yield', 'await', 'typeof', 'void', 'delete', 'case',
 ])
 
 /**
@@ -42,12 +66,17 @@ const REGEX_PRECEDING_CHARS = new Set([
  */
 function regexLiteralStart(source, index) {
   // 注释与字符串的 `/` 不进这里（调用方已在 CODE 态）
-  for (let i = index - 1; i >= 0; i--) {
-    const ch = source[i]
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') continue
-    return REGEX_PRECEDING_CHARS.has(ch)
-  }
-  return true // 行首的 `/` 是正则
+  let i = index - 1
+  while (i >= 0 && (source[i] === ' ' || source[i] === '\t' || source[i] === '\n' || source[i] === '\r')) i--
+  if (i < 0) return true // 行首（或文件开头）的 `/` 是正则
+  const ch = source[i]
+  if (!/[\w$]/.test(ch)) return REGEX_PRECEDING_CHARS.has(ch)
+  // 前一个词法单元是标识符：取整词，只有关键字才算「期待表达式」
+  let start = i
+  while (start > 0 && /[\w$]/.test(source[start - 1])) start--
+  // `obj.return / 2`：关键字出现在属性位，是除号
+  if (source[start - 1] === '.') return false
+  return EXPRESSION_KEYWORDS.has(source.slice(start, i + 1))
 }
 
 /**
@@ -327,6 +356,8 @@ export function scanSource(source, { stripTypes = false } = {}) {
   while ((match = CALL_RE.exec(code)) !== null) {
     if (!inCode(match.index)) continue
     const name = match[1]
+    // `if (` `return (` 是语句不是调用；关键字知识取自本文件的 NON_CALL_KEYWORDS
+    if (NON_CALL_KEYWORDS.has(name)) continue
     if (seenCall.has(name)) continue
     seenCall.add(name)
     calls.push({ name, line: lineOf(match.index) })
@@ -347,6 +378,10 @@ export function scanSource(source, { stripTypes = false } = {}) {
 }
 
 function safeStrip(source) {
+  const { stripTypeScriptTypes } = requireNodeModule('node:module')
+  if (typeof stripTypeScriptTypes !== 'function') {
+    throw new Error(`类型剥离需要 Node 22.13+，当前是 ${process.version}。升级 Node，或不要开启 stripTypes（默认就是关闭的）。`)
+  }
   try {
     return stripTypeScriptTypes(source, { mode: 'strip' })
   } catch {

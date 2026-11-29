@@ -8,7 +8,7 @@ import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { discoverPlugins, inspectPlugin, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins } from '../fleet-sweep.mjs'
-import { LIFECYCLE_STATE } from '../lib/run-states.mjs'
+import { LIFECYCLE_STATE, BUILD_STATUS } from '../lib/run-states.mjs'
 import { parseStartupLog } from '../log-doctor.mjs'
 
 const SCRIPTS = path.resolve(import.meta.dirname, '..')
@@ -211,6 +211,31 @@ test('checkBuild 三态：缺 package.json 是 N/A，带 BOM 的坏文件报 COR
     assert.ok(/BOM/.test(r.reason), `坏文件的原因要点明 BOM，实际：${r.reason}`)
   } finally {
     fs.rmSync(bom, { recursive: true, force: true })
+  }
+})
+
+test('checkBuild：exports-only 入口按 Node 语义解析，已构建不误报 UNBUILT（2026-11-29 实录）', () => {
+  // 10-27 在 quick-smoke 修过「只看 main，exports-only 包被报入口不存在」，入口解析
+  // 收口到 scanner.resolveEntryFile。fleet 的 checkBuild 是后写的，又自带了一份旧语义，
+  // 漏掉 exports["."] 的 import/require 分支——同一类误报换个调用点长回来。
+  const dir = tmpPluginDir('build-exports-only')
+  try {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'lib'), { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'p-exports-only', version: '1.0.0', type: 'module', exports: { '.': { import: './lib/a.mjs', require: './lib/a.cjs' } } }),
+    )
+    fs.writeFileSync(path.join(dir, 'src', 'index.js'), 'export const a = 1\n')
+    // 判据的两侧：产物没生成时必须仍判 UNBUILT
+    assert.strictEqual(checkBuild(dir).status, BUILD_STATUS.UNBUILT, '有 src 没 lib 时应判 UNBUILT')
+    fs.writeFileSync(path.join(dir, 'lib', 'a.mjs'), 'export const a = 1\n')
+    const built = checkBuild(dir)
+    assert.strictEqual(built.ok, true, '已构建的 exports-only 插件不该报 UNBUILT')
+    assert.strictEqual(built.status, BUILD_STATUS.OK)
+    assert.strictEqual(built.entryRel, 'lib/a.mjs', '入口应取 exports["."].import')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

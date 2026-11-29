@@ -24,6 +24,7 @@ import { scanStandards, standardsScore, STANDARDS_RULES, collectPackageScriptRol
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { HOST_PRESENCE } from './lib/run-states.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
 const STANDARDS_RULES_LENGTH = STANDARDS_RULES.length
 // 编译/打包后的巨型产物（如 lib/client.js 4.9MB/12.8 万行 esbuild 捆绑包，或压缩单行包）：
@@ -795,6 +796,15 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
 
 if (isMainEntry(import.meta.url)) {
   const args = process.argv.slice(2)
+  // 拼错的开关此前被静默吞掉，照常对 cwd 跑体检（2026-11-29 实测）。
+  // --guide 后面的三个位置参数不以 - 开头，不受影响。
+  const AUDIT_USAGE = '用法: node plugin-audit.mjs <plugin-dir> [--guide <guide-root> <local-ver> <target-ver>] [--compact] [--peer-patch]'
+  if (args.includes('--help') || args.includes('-h')) {
+    process.stderr.write(`${AUDIT_USAGE}\n`)
+    process.exit(0)
+  }
+  const unknownFlag = findUnknownFlag(args, ['--guide', '--peer-patch', '--compact'])
+  if (unknownFlag) usageError(AUDIT_USAGE, `未知参数「${unknownFlag}」`)
   const guideFlag = args.indexOf('--guide')
   const peerPatchFlag = args.includes('--peer-patch')
   const compactFlag = args.includes('--compact')
@@ -812,8 +822,7 @@ if (isMainEntry(import.meta.url)) {
     const localVersion = args[guideFlag + 2] || null
     const targetVersion = args[guideFlag + 3] || null
     if (!guideRoot || !fs.existsSync(guideRoot)) {
-      process.stderr.write('用法: node plugin-audit.mjs <plugin-dir> [--guide <guide-root> <local-ver> <target-ver>] [--compact]\n')
-      process.exit(1)
+      usageError(AUDIT_USAGE, `--guide 的指南目录不存在: ${guideRoot ?? '(缺参)'}`)
     }
     scanResult = scanPluginFromGuideRoot(targetDir, guideRoot, { localVersion, targetVersion })
   }

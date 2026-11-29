@@ -34,6 +34,7 @@
 | `waterfall-delegated-next` | `iot.stream(options, next)` 把 `next` 作为调用实参委托给下游时，被 `waterfall-missing-next` 误报成未调用 `next()` 断链 | 本机实测 2026-11-27（`dsh-llm-verifier` P1 误报） | `fixtures/waterfall-delegated-next/` |
 | `lifecycle-managed-and-cli` | Cordis 自动托管的 `ctx.on`、短流 `req.on` 与独立 `bin`/shebang CLI 脚本被误报成重载生命周期泄漏 | 本机实测 2026-11-27（`dsh-turn-guard`、`dsh-doubao-connect`、`dsh-agy-link`） | `fixtures/lifecycle-managed-and-cli/` |
 | `peer-schemastery-rationale` | `@deepseek-ai/schemastery` 在 `dependencies` 中沿用过时的「类型断言失效」P0 文案，忽略 Cordis 4.1+ Standard Schema 校验 | 外部 PR 反馈 `Scorp1o117/dsh-soul-md#29`（2026-11-27 吸收） | `fixtures/peer-schemastery-rationale/` |
+| `regex-after-keyword` | `return /['"]/.test(s)` 被当成除号，正则里的引号把后续代码吞成字符串，文件里真实的 `process.on('exit')` 泄漏没被 lifecycle-unpaired-resource 报出来（真漏报）。本机 1299 个真实源文件逐个对比两版掩码，命中 1 个：`dsh-ops/src/download-guard/detect.ts` | 本机复盘 2026-11-29（通读词法层，对照 `regex-literal-masking` 的修法发现只修了运算符一侧） | `fixtures/regex-after-keyword/` |
 
 ## F4 场测结论（2026-11-09）
 
@@ -53,6 +54,16 @@
 - **fleet 假绿与假绿显形**：profile 已声明但目录解析不到时 build 判 NOT_APPLICABLE ok:true、audit 硬造 overallScore:100（38 条假绿实测）。判据=目录未解析降 WARNING（score null 不伪造）+包名反查表（id↔包名不同名：turn-guard↔dsh-turn-guard、save-token↔dsh-plugin-save-token）+~/.dsh/plugins 候选根+宿主树守卫（解析进宿主包内的条目按内置模块跳过）；回归=fleet.test.mjs 卸载残留/反查/plugins 根/宿主树四用例。同日实测顺带发现 main 守卫软链 no-op（17 个脚本 argv[1] 与 import.meta.url 裸比较），已收口 lib/main-entry.mjs+源码门+软链端到端用例。
 
 - **发现面盲区与失败块解析缺陷（2026-11-21 第二批）**：@linxin666/dsh-agents 装在 profiles/{web,desktop}/node_modules、宿主每次启动尝试激活并失败，却因从未挂进任何 patch 层而进不了 fleet 发现面；且 parseFailedPlugins 把 `failed to import:` 错误行当成插件名（单份日志 202 条里一半是垃圾块，真实插件 package 字段挂丢）。判据=解析器错误行先于插件名判定（Error:/failed to import: 两形态）+ fleet 宿主日志点名兜底发现（discoverHostLogOnlyPlugins，按解析目录 realpath 同一性去重）+ 失败关联目录双键（宿主按包名点名 dsh-suggest-actions ↔ patch 挂载名 dsh-suggestion-chips）。回归=fleet.test.mjs 解析与发现两用例。
+
+## 2026-11-29 复盘（架构层三笔：同一类问题换调用点复发）
+
+这三笔的共同形状不是「判据写错了」，而是**修法停在调用点、没回到归属层**，于是同一类问题在后来新写的代码里原样长回来。修法都改成回到归属层，并各加一道门禁。
+
+- **词法层：关键字后的正则**（夹具 `regex-after-keyword`）。11-09 修 `regex-literal-masking` 时判据是「前一个字符属于运算符/括号集合」，`return /…/` 的前一个字符是字母，仍判除号，正则里的引号把后面整段代码吞成字符串——这次是漏报方向（真实的 `process.on` 泄漏读不到）。判据升到词法单元：前一个词是 `EXPRESSION_KEYWORDS` 且不在属性位（`obj.return / 2`）即正则起点；同时 `if (` 这类「关键字加括号」不再进 `calls`，关键字词表只在 `lib/scanner.mjs` 一份（`standards.mjs` 原自带的 `NON_CALL_PAREN_KEYWORDS` 删除）。回归=`self-test/lexer.test.mjs` 四用例（判据两侧都钉）。
+- **fleet 构建判定与入口解析分家**。10-27 把入口解析收口到 `scanner.resolveEntryFile`（exports-only 冒烟误报），但 fleet 的 `checkBuild` 是后写的，自带一份「exports default → main → lib/index.js」，漏了 `exports["."]` 的 import/require 分支：已构建好的 exports-only 插件在看板上是 `UNBUILT / broken`。改为与 quick-smoke、env-doctor 共用同一份解析；工作区发现面读 package.json 也改走 `package-json.mjs`（带 BOM 的包不再被当成「不是插件」）。回归=`fleet.test.mjs` exports-only 用例（未构建→UNBUILT、已构建→OK 两侧）。
+- **入口脚本的命令行契约**。逐个入口传 `--zz-unknown-flag` 实测：fleet-sweep / plugin-audit / env-heal 静默吞掉照常干活，code-scan / standards-scan / fix-peer-deps 报了但退出码 1，log-doctor / sync-skill / write-gate 抛堆栈。「未知参数要报错」此前靠每个入口自觉。新增 `lib/usage.mjs` 统一出口，补齐各入口，并加门禁 `self-test/cli-contract.test.mjs`：`scripts/` 下每个入口必须不吞、说明是哪个参数、不抛堆栈，新入口自动纳入。退出码不强拉齐——`run.mjs` / `fleet-sweep` / `run-log` 的 2 已被「有结论」占用，它们的用法错误保持 1。
+
+同日顺带对齐一处文档与行为的落差：README 写「Node 22.13+，类型剥离默认关闭」，但 scanner 静态导入 `stripTypeScriptTypes`，Agent 运行时自带的 Node 20.x 上整包加载即抛 `SyntaxError`。改为用到才取，`engines` 下限改为默认路径的真实下限 `>=20.11`。
 
 ## 待入库（有事故记录、还没切片）
 

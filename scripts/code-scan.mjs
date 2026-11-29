@@ -17,6 +17,7 @@ import { loadSynthesizedGuides } from './lib/types-diff.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
 import { packageOnHost } from './lib/host-scope.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.trash', 'coverage'])
 const SOURCE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
@@ -397,17 +398,29 @@ export function scanPluginFromGuideRoot(pluginDir, guideRoot, options = {}) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  const pluginDir = process.argv[2] || process.cwd()
-  const guideRoot = process.argv[3]
-  const localVersion = process.argv[4] || null
-  const targetVersion = process.argv[5] || null
-  const synthesizedDir = process.argv[6] || null
+  // 本入口全是位置参数。以 - 开头的词此前被当成目录名继续跑，报出来的是
+  // 「找不到目录」而不是「参数写错了」；统一按用法错误处理（退出码 2）。
+  const CODE_SCAN_USAGE = [
+    '用法: node code-scan.mjs <plugin-dir> <guide-root> [local-version] [target-version] [synthesized-dir]',
+    '  guide-root 是官方 upgrade-guide 目录，例如 harness clone 里的 docs/upgrade-guide',
+    '  synthesized-dir 是 types-diff 落盘的合成指南目录；给了才会并入包面差分的虚拟指南',
+  ].join('\n')
+  const argv = process.argv.slice(2)
+  if (argv.includes('--help') || argv.includes('-h')) {
+    process.stderr.write(`${CODE_SCAN_USAGE}\n`)
+    process.exit(0)
+  }
+  const unknownFlag = findUnknownFlag(argv, [])
+  if (unknownFlag) usageError(CODE_SCAN_USAGE, `未知参数「${unknownFlag}」`)
+
+  const pluginDir = argv[0] || process.cwd()
+  const guideRoot = argv[1]
+  const localVersion = argv[2] || null
+  const targetVersion = argv[3] || null
+  const synthesizedDir = argv[4] || null
 
   if (!guideRoot || !fs.existsSync(path.join(guideRoot))) {
-    process.stderr.write('用法: node code-scan.mjs <plugin-dir> <guide-root> [local-version] [target-version] [synthesized-dir]\n')
-    process.stderr.write('  guide-root 是官方 upgrade-guide 目录，例如 harness clone 里的 docs/upgrade-guide\n')
-    process.stderr.write('  synthesized-dir 是 types-diff 落盘的合成指南目录；给了才会并入包面差分的虚拟指南\n')
-    process.exit(1)
+    usageError(CODE_SCAN_USAGE, guideRoot ? `指南目录不存在: ${guideRoot}` : '缺 <guide-root>')
   }
 
   const result = scanPluginFromGuideRoot(pluginDir, guideRoot, { localVersion, targetVersion, synthesizedDir })

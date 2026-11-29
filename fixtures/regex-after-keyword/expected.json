@@ -1,0 +1,13 @@
+{
+  "id": "regex-after-keyword",
+  "source": "本机复盘 2026-11-29（通读词法层时对照 regex-literal-masking 的修法发现）",
+  "symptom": "`return /['\"]/.test(s)` 之后的所有代码被吞成字符串，文件里真实的 process.on('exit') 泄漏没有被 lifecycle-unpaired-resource 报出来",
+  "rootCause": "正则起点判据只看前一个非空白字符是否属于运算符/括号集合，没有关键字知识：`return` 的最后一个字符是字母，被当成除号；正则里的引号随即开启字符串态，直到下一个引号才闭合，闭合前的代码整段标 STRING",
+  "fix": "判据升到词法单元：前一个词是 EXPRESSION_KEYWORDS（return / typeof / case …）且不在属性位（前一个字符不是 `.`）时，`/` 是正则起点。关键字词表只在 scanner.mjs 存一份，standards.mjs 的「关键字加括号不是调用」也从这里取",
+  "check": {
+    "kind": "standards",
+    "args": [],
+    "assert": "findings.filter(f => f.rule === 'lifecycle-unpaired-resource').length === 1 && findings.filter(f => f.rule === 'lifecycle-unpaired-resource')[0].line === 21"
+  },
+  "fingerprint": "scanner:mask-source:regex-after-keyword"
+}

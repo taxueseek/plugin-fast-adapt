@@ -13,7 +13,7 @@
 // 每条规则都带 upstream 出处（文件 + 小节标题），结论可回溯到上游原文位置。
 
 import path from 'node:path'
-import { prepareLexicalView } from './scanner.mjs'
+import { prepareLexicalView, NON_CALL_KEYWORDS } from './scanner.mjs'
 import { readPackageJson } from './package-json.mjs'
 
 // 代码区判定用的掩码值，与 scanner 内部一致：0/1/2 之外一律按代码处理
@@ -710,11 +710,8 @@ function hasDirectNextCall(bodySlice, bodyOffset, mask) {
   return false
 }
 
-const NON_CALL_PAREN_KEYWORDS = new Set([
-  'if', 'else', 'while', 'for', 'catch', 'switch', 'function',
-  'with', 'return', 'throw', 'yield', 'await', 'typeof', 'void', 'delete', 'case',
-])
-
+// 「关键字加括号不是调用」的词表在 scanner.mjs（NON_CALL_KEYWORDS）——
+// 词法知识只留一份，这里不再自带一份会各自漂移的副本。
 function findEnclosingOpenParen(code, mask, baseOffset, localPos) {
   let parenDepth = 0
   let bracketDepth = 0
@@ -750,7 +747,7 @@ function hasDelegatedNextArgument(bodySlice, bodyOffset, mask) {
     const beforeParen = bodySlice.slice(0, openParen).replace(/\s+$/, '')
     if (!beforeParen || !/[\w$\])]$/.test(beforeParen)) continue
     const trailingWord = beforeParen.match(/([A-Za-z_$][\w$]*)$/)?.[1]
-    if (trailingWord && NON_CALL_PAREN_KEYWORDS.has(trailingWord)) continue
+    if (trailingWord && NON_CALL_KEYWORDS.has(trailingWord)) continue
 
     const closeParen = matchingParen(bodySlice, mask.subarray(bodyOffset, bodyOffset + bodySlice.length), openParen)
     if (closeParen === null) continue

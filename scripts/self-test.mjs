@@ -71,6 +71,8 @@ import './self-test/hardening.test.mjs'
 import './self-test/docs.test.mjs'
 import './self-test/fixtures.test.mjs'
 import './self-test/cli.test.mjs'
+import './self-test/cli-contract.test.mjs'
+import './self-test/lexer.test.mjs'
 
 process.stderr.write('plugin-fast-adapt 自检\n\n')
 
