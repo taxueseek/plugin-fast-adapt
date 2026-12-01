@@ -127,7 +127,7 @@ function packageJsonTemplate(names, form, harnessVersion) {
     dsh: {
       bundle: { patch: './cordis.patch.yml' },
     },
-    engines: { node: '>=18' },
+    engines: { node: '^24.22.3 || >=26.13.1' },
     keywords: ['deepseek-harness', 'dsh', 'cordis', form],
   }
   return JSON.stringify(pkg, null, 2) + '\n'

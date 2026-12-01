@@ -80,7 +80,7 @@ guide 的 Migration 说的是「把 A 改成 B」。A 是问题，B 是解决方
 
 1. **Migration 段的迁移目标代码成了锚点**。`ctx.slots.inject` / `ctx.sessions.create` / `ctx.emit` 都出现在 Migration 的「新写法」示例里——插件用的正是这些新 API，报了就是打脸规则 4 的承诺。修法：成员链与裸调用不再从 Change+Migration 全文抽，只从 Change 段抽；破坏面只在 Migration 出现的，由替换对旧符号补锚兜住召回（含 `Replace A or B with C` 的 or 同伴与 `X instead of Y` 的方向判定——Y 才是旧符号）。
 2. **Change 段延续句里的没坏符号成了锚点**。指南常顺带写「`getSnapshot()` and `subscribe()` keeps its form」「every `ATTACHMENT_*` code are unchanged」来划定不动的边界，全量抽取把这些没坏的符号也变成待报锚点，插件里本地 store 的同名 `subscribe`、composer shell 的 `getSnapshot` 全被报成 high。修法：Change 段先按句读切子句（逗号+but/however 是语义翻转点，整句一刀切会把转折子句里的破坏面一起丢掉——丢召回），含延续标记（keeps its form / unchanged / remains valid / still works）的子句整体剔除，其余子句照常抽。判据只收「正向延续」表述，`no compatibility alias` 是破坏面表述，绝不能进延续词表。
-3. **仍未机械可判的残类**：`ctx.tools.register` 一类「同名 API 语义变更」（guide 的 Change 段写「`register(definition, { when })` adds a condition」——API 没改名，只是旧用法坏了）。锚点抽取无法区分插件用的是旧用法还是已带 `{ when }` 的新用法，除非做调用形状分析（超出词法扫描的边界）。这类命中保留为触碰点级信号，人工看一眼新选项是否已采用。
+3. **仍未机械可判的残类**：`ctx.tools.register` 一类「同名 API 语义变更」（如早期 guide 的 Change 段写「`register(definition, { when })` adds a condition」——API 没改名，只是旧用法坏了；注：`{ when }` 选项已于 `v0.2.3-alpha.2` 的 `tool-registry-roots` 正式移除并改由 `AgentToolRegistry` 取代）。锚点抽取无法区分插件用的是旧用法还是新选项，除非做调用形状分析（超出词法扫描的边界）。这类命中保留为触碰点级信号，人工看一眼新选项是否已采用。
 
 **实测前后对比**：dsh-suggestion-chips 10 条 → 2 条（剩 1 high 触碰点 + 1 info），dsh-files 12 条 → 8 条（4 high 误报消失，`data-plugin-css` 是真命中保留——指南明说 no longer carry，插件 dock.tsx:46 还在用）。
 

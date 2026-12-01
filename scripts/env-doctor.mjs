@@ -18,10 +18,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { gitChildEnv } from './lib/proc-env.mjs'
-import { printJson, isDshPackage, isPluginForm, packageBase, parseVersion, compareVersions, peerFloor, maskSource, CODE, resolveEntryFile, pickExistingEntry } from './lib/scanner.mjs'
+import { printJson, isDshPackage, isPluginForm, packageBase, parseVersion, compareVersions, satisfiesRange, peerFloor, maskSource, CODE, resolveEntryFile, pickExistingEntry } from './lib/scanner.mjs'
 export { resolveEntryFile, pickExistingEntry }
 import { diagnoseClientHalf, isDeliberateRosterInsert, stripYamlConfigBlocks } from './lib/client-graph.mjs'
 import { probeDesktopApp } from './lib/desktop-app.mjs'
+import { probeHostCapabilities } from './lib/host-capabilities.mjs'
+import { CHECK_VERDICT } from './lib/run-states.mjs'
 
 const HOME = os.homedir()
 // Windows 下 npm/dsh 是 .cmd 批处理，spawn 必须走 shell 才找得到。
@@ -669,6 +671,29 @@ export function checkPrefixSplit(globalDsh, cliVersion) {
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
 
+// ── Node.js 运行时版本校验（只认宿主 engines.node，不按版本阈值猜）──────────
+export function checkNodeRuntime(globalDsh, currentVersion = process.version, capabilities = null) {
+  const current = String(currentVersion || '').replace(/^v/, '')
+  const required = capabilities?.nodeRange ?? probeHostCapabilities(globalDsh).nodeRange
+  if (!required || !current) {
+    return {
+      current: current || null,
+      required,
+      verdict: CHECK_VERDICT.UNKNOWN,
+      reason: '未检测到宿主 engines.node 声明',
+    }
+  }
+  const ok = satisfiesRange(current, required)
+  return {
+    current,
+    required,
+    verdict: ok ? CHECK_VERDICT.PASS : CHECK_VERDICT.FAIL,
+    reason: ok
+      ? `Node.js ${current} 满足宿主 engines.node (${required})`
+      : `Node.js ${current} 不满足宿主 ${globalDsh?.version || ''} 的 engines.node (${required})，请升级至 Node.js 24.22.3+ 或 26.13.1+`,
+  }
+}
+
 export function probeEnvironment(targetDir = process.cwd(), opts = {}) {
   const { skipTsconfig = false, skipActivation = false } = opts || {}
   const globalDsh = findGlobalDsh()
@@ -756,10 +781,22 @@ export function probeEnvironment(targetDir = process.cwd(), opts = {}) {
     }
   }
 
+  const hostCapabilities = probeHostCapabilities(globalDsh)
+  const desktopCapabilities = desktopApp?.appPath
+    ? probeHostCapabilities(globalDsh, { appPath: desktopApp.appPath })
+    : null
+  const serializeCapabilities = (caps) => caps
+    ? { ...caps, clientStaticModules: [...caps.clientStaticModules] }
+    : null
+  const nodeRuntime = checkNodeRuntime(globalDsh, process.version, hostCapabilities)
+
   return {
     timestamp: new Date().toISOString(),
     globalDsh,
+    hostCapabilities: serializeCapabilities(hostCapabilities),
+    nodeRuntime,
     desktopApp,
+    desktopCapabilities: serializeCapabilities(desktopCapabilities),
     ghostHost: checkGhostHost(globalDsh, running),
     falseGreen: skipTsconfig
       ? { checked: false, tsconfigs: [], findings: [], count: 0 }
@@ -830,6 +867,7 @@ if (isMainEntry(import.meta.url)) {
     ...toolStamp(),
     host: { version: report.globalDsh?.version ?? report.desktopApp?.hostVersion ?? null },
     doctor: {
+      nodeRuntime: report.nodeRuntime?.verdict ?? null,
       ghostHost: report.ghostHost?.verdict ?? null,
       overlayFindings: report.overlayFindings?.length ?? 0,
       sharedFarmBroken: report.sharedFarmFindings?.brokenCount ?? 0,
@@ -842,8 +880,14 @@ if (isMainEntry(import.meta.url)) {
 
   const overlayCount = report.overlayFindings.length
   const farm = report.sharedFarmFindings
+  const nodeLine = report.nodeRuntime
+    ? `Node.js 运行时: ${report.nodeRuntime.current || '未知'} (${report.nodeRuntime.verdict}` +
+      (report.nodeRuntime.verdict === CHECK_VERDICT.FAIL ? ` — ⚠ ${report.nodeRuntime.reason}` : report.nodeRuntime.required ? `，要求 ${report.nodeRuntime.required}` : '') +
+      ')\n'
+    : ''
   process.stderr.write(
     `\n全局 DSH: ${report.globalDsh?.version || '未检测到'} (${report.globalDsh?.source || 'n/a'})\n` +
+    nodeLine +
     (report.desktopApp
       ? `桌面 APP 捆绑宿主: ${report.desktopApp.hostVersion || '读取失败'}${report.desktopApp.mismatch ? `（⚠ ${report.desktopApp.mismatch}）` : ''}\n`
       : '') +

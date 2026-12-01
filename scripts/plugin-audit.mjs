@@ -20,6 +20,7 @@ import { printJson, scanSource, satisfiesRange, packageBase, parseVersion, isDsh
 import { findSourceFiles, pickScanRoots, scanPluginFromGuideRoot } from './code-scan.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
 import { packageOnHost, resolvePackageSubpathOnHost } from './lib/host-scope.mjs'
+import { probeHostCapabilities } from './lib/host-capabilities.mjs'
 import { scanStandards, standardsScore, STANDARDS_RULES, collectPackageScriptRoles, isStandaloneCliFile } from './lib/standards.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { HOST_PRESENCE } from './lib/run-states.mjs'
@@ -64,6 +65,7 @@ function extractImportsFast(source) {
 const CLIENT_PLATFORM_MODULES = new Set([
   'react',
   'react-dom',
+  'react-dom/client',
   'react/jsx-runtime',
   '@deepseek-ai/dsh-client-ui-primitives',
 ])
@@ -285,7 +287,7 @@ function analyzePatchYamlJs(patchContent) {
   return { forbiddenHits, disabledLiteralHits }
 }
 
-export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null, hostLibText = undefined, hostInfo = undefined } = {}) {
+export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null, hostLibText = undefined, hostInfo = undefined, capabilities = undefined } = {}) {
   const root = path.resolve(pluginDir)
   const pkgPath = path.join(root, 'package.json')
   if (!fs.existsSync(pkgPath)) {
@@ -394,9 +396,26 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   const files = roots.flatMap((r) => findSourceFiles(r))
   const hostLibTextResolved = hostLibText !== undefined ? hostLibText : getHostLibText()
   const hostInfoResolved = hostInfo !== undefined ? hostInfo : findGlobalDsh()
+  const targetVersionResolved = targetVersion || scanResult?.window?.targetVersion || null
+  const capabilitiesResolved = capabilities !== undefined
+    ? capabilities
+    : hostInfoResolved && (!targetVersionResolved || targetVersionResolved === hostInfoResolved.version)
+      ? probeHostCapabilities(hostInfoResolved, { appPath: hostInfoResolved.appPath ?? null })
+      : null
+  report.capabilities = capabilitiesResolved
+    ? {
+        nodeRange: capabilitiesResolved.nodeRange ?? null,
+        reactMajor: capabilitiesResolved.reactMajor ?? null,
+        reactRange: capabilitiesResolved.reactRange ?? null,
+        toolRegistry: capabilitiesResolved.toolRegistry ?? null,
+        clientStaticModules: [...(capabilitiesResolved.clientStaticModules ?? [])],
+        sources: capabilitiesResolved.sources ?? null,
+      }
+    : null
   const scriptRoles = collectPackageScriptRoles(pkg)
   const clientExternals = new Set([
     ...CLIENT_PLATFORM_MODULES,
+    ...(capabilitiesResolved?.clientStaticModules ?? []),
     ...(Array.isArray(pkg.dsh?.client?.external) ? pkg.dsh.client.external : []),
     ...(Array.isArray(pkg.dsh?.client?.inject) ? pkg.dsh.client.inject : []),
   ])
@@ -406,7 +425,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   for (const file of files) {
     const rel = path.relative(root, file)
     const normRel = rel.split(path.sep).join('/')
-    const isClientFile = /(?:^|[\\/])(?:client|web|ui)(?:[\\/]|$)|\.client\.[jt]sx?$|\.tsx$/i.test(rel)
+    const isClientFile = /(?:^|[\\/])(?:client|web|ui)(?:[\\/]|\.|$)|\.client\.[jt]sx?$|\.tsx$/i.test(rel)
     const source = fs.readFileSync(file, 'utf8')
     const bundled = isCompiledBundle(rel, source)
     const standaloneCli = isStandaloneCliFile(normRel, source, scriptRoles)
@@ -632,7 +651,6 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   //                    只提示「声明与事实不符」，不扣分），建议先经 satisfiesRange
   //                    自验证再输出，验证不过的写法不给
   //   拿不到 target → 不报（无法判定，宁可沉默不伪造）
-  const targetVersionResolved = targetVersion || scanResult?.window?.targetVersion || null
   if (targetVersionResolved && pkg.peerDependencies) {
     const mismatches = []
     let suggested = null
@@ -742,6 +760,60 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
         `宿主安装器与启动器会校验准入账本（DSH-0.2.2-J1-01），建议同步更新 compatPatch。`,
     })
     if (hasRangeMismatch) deduct('resilience', 70, 10)
+  }
+
+  // 客户端 React 运行时核查：读宿主 Web 前端的实际 React 声明，不按 DSH 版本阈值猜。
+  const requiredReactMajor = capabilitiesResolved?.reactMajor
+  if (requiredReactMajor && requiredReactMajor >= 19) {
+    const hostRangeMatch = String(capabilitiesResolved.reactRange || '').match(/(\d+)\.(\d+)(?:\.(\d+))?/)
+    const requiredReact = hostRangeMatch
+      ? `${hostRangeMatch[1]}.${hostRangeMatch[2]}.${hostRangeMatch[3] ?? 0}`
+      : `${requiredReactMajor}.0.0`
+    const recommendedReactRange = capabilitiesResolved.reactRange || `^${requiredReactMajor}.0.0`
+    const reactCheckGroups = [
+      { field: 'dependencies', names: ['react', 'react-dom'] },
+      { field: 'peerDependencies', names: ['react', 'react-dom'] },
+      { field: 'devDependencies', names: ['react', 'react-dom', '@types/react', '@types/react-dom'] },
+    ]
+    const reactBundledOld = []
+    const reactRangeOld = []
+    for (const { field, names } of reactCheckGroups) {
+      const bag = pkg[field]
+      if (!bag || typeof bag !== 'object') continue
+      for (const depName of names) {
+        const range = bag[depName]
+        if (typeof range !== 'string' || !range.trim() || range.includes('*')) continue
+        if (!satisfiesRange(requiredReact, range)) {
+          const entry = `${field}.${depName}: "${range}"`
+          if (field === 'dependencies') reactBundledOld.push(entry)
+          else reactRangeOld.push(entry)
+        }
+      }
+    }
+    if (reactBundledOld.length > 0) {
+      report.findings.push({
+        dimension: 'resilience',
+        severity: 'HIGH',
+        file: 'package.json',
+        title: `客户端插件在 dependencies 中绑定了非 React ${requiredReactMajor} 版本 (${reactBundledOld.join(', ')})`,
+        detail:
+          `宿主 ${targetVersionResolved || hostInfoResolved?.version || '未知版本'} 的客户端运行时为 React ${requiredReactMajor}，自带旧版 React 副本创建的元素无法在新运行时下渲染。` +
+          `请将 react / react-dom 保持为浏览器构建 external，并移至 peerDependencies: "${recommendedReactRange}"。`,
+      })
+      deduct('resilience', 50, 20)
+    }
+    if (reactRangeOld.length > 0) {
+      report.findings.push({
+        dimension: 'resilience',
+        severity: 'MEDIUM',
+        file: 'package.json',
+        title: `客户端 React 依赖/类型声明未覆盖 React ${requiredReactMajor} (${reactRangeOld.join(', ')})`,
+        detail:
+          `宿主 ${targetVersionResolved || hostInfoResolved?.version || '未知版本'} 的客户端运行在 React ${requiredReactMajor} 上。` +
+          `建议将 react 与 react-dom 设为 "${recommendedReactRange}"，同步升级 @types/react 与 @types/react-dom，并运行 tsc 核验类型变更。`,
+      })
+      deduct('resilience', 75, 10)
+    }
   }
 
   // 维度 5：上游常设规则（不随版本变的硬要求）。

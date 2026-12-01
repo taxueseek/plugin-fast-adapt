@@ -42,7 +42,7 @@ function readAsarHeader(asarPath) {
   }
 }
 
-function readAsarFile(asarPath, segments) {
+export function readAsarFile(asarPath, segments) {
   const { headerSize, tree } = readAsarHeader(asarPath)
   let node = tree
   for (const seg of segments) {
@@ -58,6 +58,26 @@ function readAsarFile(asarPath, segments) {
   } finally {
     fs.closeSync(fd)
   }
+}
+
+/** 列出 asar 内某个目录下的文件相对路径，只读头部文件表。 */
+export function listAsarFiles(asarPath, segments) {
+  const { tree } = readAsarHeader(asarPath)
+  let node = tree
+  for (const seg of segments) {
+    node = node?.files?.[seg]
+    if (!node) return []
+  }
+  const out = []
+  const walk = (current, prefix) => {
+    for (const [name, child] of Object.entries(current?.files ?? {})) {
+      const rel = prefix ? `${prefix}/${name}` : name
+      if (child?.files) walk(child, rel)
+      else if (typeof child.size === 'number') out.push(rel)
+    }
+  }
+  walk(node, '')
+  return out.sort()
 }
 
 /**

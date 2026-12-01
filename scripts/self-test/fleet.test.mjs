@@ -79,6 +79,62 @@ test('集群治理：inspectPlugin 识别未构建与健康状态', () => {
   assert.ok(resUnbuilt.issues.some((i) => i.includes('产物缺失')))
 })
 
+test('集群治理：APP 插件按桌面宿主版本审计，显式 target 不覆盖平台版本', () => {
+  const dir = tmpPluginDir('fleet-app-target')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    name: 'dsh-app-target-demo',
+    version: '1.0.0',
+    main: 'index.js',
+    dsh: { client: { platform: 'web' } },
+    peerDependencies: { react: '^18.2.0' },
+  }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+
+  const inspected = inspectPlugin(
+    { name: 'dsh-app-target-demo', dir, profile: 'desktop', platform: 'app', state: 'ENABLED', installed: true },
+    {
+      hostInfo: { version: '0.2.3-alpha.3', location: tmpPluginDir('fleet-app-target-host') },
+      targetVersion: '0.2.3-alpha.3',
+      envData: { desktopApp: { hostVersion: '0.2.2-rc.5' } },
+    },
+  )
+
+  assert.strictEqual(inspected.targetVersion, '0.2.2-rc.5', 'APP 条目应记录实际使用的桌面宿主版本')
+  assert.ok(
+    !inspected.issues.some((issue) => issue.includes('React 19')),
+    `APP 0.2.2-rc.5 不应按 npm 0.2.3-alpha.3 的 React 19 要求误报：${JSON.stringify(inspected.issues)}`,
+  )
+})
+
+test('集群治理：安装插件只关联同 profile 的宿主日志', () => {
+  const dir = tmpPluginDir('fleet-profile-log')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'dsh-profile-log-demo', version: '1.0.0', main: 'index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+
+  const base = {
+    hostInfo: { version: '0.2.2-rc.5', location: tmpPluginDir('fleet-profile-log-host') },
+    targetVersion: '0.2.2-rc.5',
+    logFailures: new Map([['dsh-profile-log-demo', 'web profile failure']]),
+    logFailuresByProfile: new Map([
+      ['web', new Map([['dsh-profile-log-demo', 'web profile failure']])],
+      ['desktop', new Map()],
+    ]),
+  }
+  const item = { name: 'dsh-profile-log-demo', dir, profile: 'desktop', platform: 'app', state: 'ENABLED', installed: true }
+
+  const clean = inspectPlugin(item, base)
+  assert.ok(!clean.issues.some((issue) => issue.includes('宿主日志异常')), 'web 日志不得污染 desktop 条目')
+
+  const hit = inspectPlugin(item, {
+    ...base,
+    logFailuresByProfile: new Map([
+      ['web', new Map([['dsh-profile-log-demo', 'web profile failure']])],
+      ['desktop', new Map([['dsh-profile-log-demo', 'desktop profile failure']])],
+    ]),
+  })
+  assert.ok(hit.issues.some((issue) => issue.includes('desktop profile failure')), '同 profile 日志仍应正常关联')
+})
+
 test('集群治理：fleet-sweep CLI --json 结构化输出与退出码', () => {
   const workspace = tmpPluginDir('fleet-cli-test')
   const p1 = path.join(workspace, 'dsh-plugin-good')

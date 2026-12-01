@@ -96,6 +96,8 @@ node scripts/run-log.mjs sanitize <run-id>
 
 ## 四、集群批量治理车道（`fleet-sweep.mjs`）
 
+运行时能力由 `scripts/lib/host-capabilities.mjs` 从宿主包面读取：Node 取 `engines.node`，React 取 Web 前端依赖声明，ToolRegistry 取 `dsh-tools` 类型/源码方法，客户端静态模块取 Web 前端 bundle 的模块注册 id 与模块表键。版本号只承担升级指南窗口与 semver 准入判断；APP 与 npm 宿主分别探测，能力缺失时明确返回 unknown。
+
 当宿主升级、维护 Monorepo 多包工程，或需要摸排整机所有插件健康状况时，使用全域集群巡检看板：
 
 ```sh
@@ -146,6 +148,8 @@ node scripts/fleet-sweep.mjs --target 0.2.2-alpha.2 --json
 # 8. 批量准入账本与 Peer 范围自适应修补（仅对 0 代码级破坏性命中的插件自动更新 package.json）
 node scripts/fleet-sweep.mjs --workspace --target 0.2.2-alpha.2 --apply-compat
 ```
+
+`--target` 只指定 Web 与核心条目的目标版本；APP 条目始终按 `app.asar` 内捆绑的桌面宿主版本审计，每条 JSON 结果都会带实际使用的 `targetVersion`。已安装插件的宿主日志按 `meta.profile` 分桶关联，`web` 的失败记录不会污染 `desktop` 看板。
 
 ---
 

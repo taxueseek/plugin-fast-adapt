@@ -16,6 +16,12 @@ const UPSTREAM_PACKAGES = Object.freeze([
   { name: '@deepseek-ai/dsh-client-runtime', removed: true },
   { name: '@deepseek-ai/dsh-settings', removed: true },
   { name: '@deepseek-ai/dsh-report', removed: true },
+  // v0.2.2-rc.5 移除（由 web-app 直接挂载各行）
+  { name: '@deepseek-ai/dsh-personalized-recommendations', removed: true },
+  // v0.2.3-alpha.2 移除/改名：tool-executor-* → tool-registry-*，tool-office → tool-document
+  { name: '@deepseek-ai/dsh-tool-executor-native', removed: true },
+  { name: '@deepseek-ai/dsh-tool-executor-ptc', removed: true },
+  { name: '@deepseek-ai/dsh-tool-office', removed: true },
   // 上游保留，但属非核心包：普通插件强依赖它等于把宿主内部实现当契约
   { name: '@deepseek-ai/dsh-session-query', removed: false },
 ])

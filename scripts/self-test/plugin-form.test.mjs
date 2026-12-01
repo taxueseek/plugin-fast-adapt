@@ -52,7 +52,7 @@ test('插件形态：inject 只声明宿主确实提供的服务（不含 cordis
   assert.ok(declared.length > 0, 'inject 不应为空')
 
   // 硬判据：cordis 旧式 command 面在 DSH 里不存在，写进 inject 就是静默 pending；
-  // 可选服务 commands 已改在 apply 内按需 ctx.inject(['commands']) 解析，不应放进顶层强依赖。
+  // 可选服务 commands 在 apply 内通过 ctx.get + internal/service 解析，不创建强依赖子 fiber。
   assert.ok(
     !declared.includes('command'),
     `inject 不得含 cordis 旧式 'command' 面（DSH 只提供 'commands'）：${declared.join(', ')}`,
@@ -74,35 +74,113 @@ test('插件形态：inject 只声明宿主确实提供的服务（不含 cordis
   )
 })
 
-test('插件形态：入口导出面完整且命令注册走 ctx.inject 按需解析', () => {
+test('插件形态：入口导出面完整且命令注册走可选服务解析', () => {
   const entry = fs.readFileSync(path.join(ROOT, 'lib', 'index.js'), 'utf8')
   for (const name of ['name', 'inject', 'Config', 'apply']) {
     assert.ok(entry.includes(`export const ${name}`) || entry.includes(`export function ${name}`), `应导出 ${name}`)
   }
-  // 命令注册必须按需解析：服务缺失时降级跳过，而不是拖垮整个插件激活
-  assert.ok(entry.includes("ctx.inject(['commands']"), '命令面应通过 ctx.inject 按需解析 commands 服务')
+  assert.ok(entry.includes("ctx.get('commands')"), '命令面应通过 ctx.get 读取当前 commands 服务')
+  assert.ok(entry.includes("ctx.on('internal/service'"), '命令面应监听 commands 晚到或替换')
+  assert.ok(!entry.includes("ctx.inject(['commands']"), '可选 commands 不得使用强依赖 inject')
   assert.ok(
     !entry.includes('ctx.command('),
     '不应保留 cordis 旧式 ctx.command 调用（DSH 无此面，留着只是死分支）',
   )
 })
 
-test('插件形态：Cordis ctx.inject 回调解包 commandCtx.commands 并遵循 dsh-commands 契约', async () => {
+test('插件形态：commands 缺失时不创建 pending 子 fiber，服务晚到后注册并可清理', async () => {
+  const { apply } = await import('../../lib/index.js')
+  const registered = []
+  const disposed = []
+  const events = new Map()
+  let injectCalls = 0
+  const fakeCtx = {
+    provide() {},
+    tools: { register() {} },
+    get(name) {
+      assert.strictEqual(name, 'commands')
+      return undefined
+    },
+    on(name, handler) {
+      events.set(name, handler)
+      return () => events.delete(name)
+    },
+    inject() {
+      injectCalls += 1
+      throw new Error('可选 commands 不得使用强依赖 inject')
+    },
+  }
+
+  const cleanup = apply(fakeCtx, {})
+  assert.strictEqual(injectCalls, 0, '缺少 commands 时不应创建强依赖子 fiber')
+  assert.deepStrictEqual(registered, [], '服务未就绪时不应注册命令')
+
+  const commands = {
+    register(def) {
+      registered.push(def)
+      return () => disposed.push(def.name)
+    },
+  }
+  events.get('internal/service')('commands', commands)
+  assert.deepStrictEqual(registered.map((item) => item.name), ['fast-adapt', 'fast-audit'])
+
+  cleanup()
+  assert.deepStrictEqual(disposed, ['fast-adapt', 'fast-audit'], '插件卸载时应注销已注册命令')
+})
+
+test('插件形态：命令清理函数通过 Cordis effect 登记', async () => {
+  const { apply } = await import('../../lib/index.js')
+  const registered = []
+  const disposed = []
+  const cleanups = []
+  const commands = {
+    register(def) {
+      registered.push(def)
+      return () => disposed.push(def.name)
+    },
+  }
+  const fakeCtx = {
+    provide() {},
+    tools: { register() {} },
+    get(name) {
+      assert.strictEqual(name, 'commands')
+      return commands
+    },
+    on() { return () => {} },
+    effect(execute) {
+      const cleanup = execute()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      return () => {}
+    },
+    inject() { throw new Error('可选 commands 不得使用强依赖 inject') },
+  }
+
+  apply(fakeCtx, {})
+  assert.deepStrictEqual(registered.map((item) => item.name), ['fast-adapt', 'fast-audit'])
+  assert.strictEqual(cleanups.length, 1, '命令清理函数必须交给 Cordis effect 管理')
+  cleanups[0]()
+  assert.deepStrictEqual(disposed, ['fast-adapt', 'fast-audit'])
+})
+
+test('插件形态：commands 已就绪时注册命令并遵循 dsh-commands 契约', async () => {
   const { apply } = await import('../../lib/index.js')
   const registered = []
   const registeredTools = []
+  const commands = {
+    register(def) {
+      registered.push(def)
+      return () => {}
+    },
+  }
   const fakeCtx = {
     provide() {},
     tools: { register(def) { registeredTools.push(def) } },
-    inject(deps, cb) {
-      assert.deepStrictEqual(deps, ['commands'])
-      // 模拟真宿主 Cordis：回调参数是子上下文 commandCtx，而非 commands 服务本身
-      cb({
-        commands: {
-          register(def) { registered.push(def) },
-        },
-      })
+    get(name) {
+      assert.strictEqual(name, 'commands')
+      return commands
     },
+    on() { return () => {} },
+    inject() { throw new Error('可选 commands 不得使用强依赖 inject') },
   }
   apply(fakeCtx, {})
   assert.deepStrictEqual(

@@ -50,7 +50,7 @@ const FLEET_USAGE = [
   '  --offline          配合 --pr-ready 使用，跳过远端 git ls-remote 与 npm 联网核对',
   '  --json             输出完整结构化分类 JSON 报告',
   '  --strict           存在任何 warning 或 broken 时以退出码 2 退出',
-  '  --target <版本>    指定目标宿主版本（默认取本机当前宿主）',
+  '  --target <版本>    指定 Web/核心目标宿主版本；APP 始终按 app.asar 内桌面宿主版本',
 ].join('\n')
 
 function parseArgs(argv) {
@@ -518,7 +518,7 @@ export function discoverHostLogOnlyPlugins(runs, rawList, { dshHome = null, prof
 // 统一巡检与问题诊断
 export function inspectPluginItem(
   rawItem,
-  { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null } = {},
+  { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null, logFailuresByProfile = null, logFailuresByDirByProfile = null } = {},
 ) {
   const item = typeof rawItem === 'string'
     ? {
@@ -576,7 +576,10 @@ export function inspectPluginItem(
   // 而结论看起来和正常报告一模一样，只有把版本抄出来才看得出。
   const appHostVersion = envData?.desktopApp?.hostVersion || null
   const platformTarget = item.platform === 'app' && appHostVersion ? appHostVersion : null
-  const effectiveTarget = targetVersion || platformTarget || hostInfo?.version || null
+  // APP 跑的是 app.asar 内自捆宿主，显式 --target 只修饰 Web/核心条目。
+  // 若让全局 target 覆盖 platformTarget，桌面插件会按另一条版本线审计，
+  // 把 React 19、ToolRegistry 等仅 npm 新版才有的要求误报成桌面问题。
+  const effectiveTarget = platformTarget || targetVersion || hostInfo?.version || null
   let pkg = { name: item.name, version: '0.0.0' }
   if (dir) {
     pkg = readPackageJson(dir) ?? pkg
@@ -604,6 +607,7 @@ export function inspectPluginItem(
         audit = auditPlugin(dir, {
           hostInfo: platformHostInfo,
           targetVersion: effectiveTarget,
+          capabilities: item.platform === 'app' ? envData?.desktopCapabilities : envData?.hostCapabilities,
         })
       } catch (err) {
         audit = { overallScore: 0, scores: {}, findings: [{ severity: 'CRITICAL', title: err.message }] }
@@ -667,7 +671,11 @@ export function inspectPluginItem(
     if (appliedPatches.updated) {
       // 重跑一次轻量审计，刷新准入账本与 Peer 得分
       try {
-        audit = auditPlugin(dir, { hostInfo: platformHostInfo, targetVersion: effectiveTarget })
+        audit = auditPlugin(dir, {
+          hostInfo: platformHostInfo,
+          targetVersion: effectiveTarget,
+          capabilities: item.platform === 'app' ? envData?.desktopCapabilities : envData?.hostCapabilities,
+        })
         findings = audit.findings || []
         criticalCount = findings.filter((f) => f.severity === 'CRITICAL').length
         highCount = findings.filter((f) => f.severity === 'HIGH').length
@@ -703,8 +711,18 @@ export function inspectPluginItem(
   // 宿主运行时日志故障关联（来自 ~/.dsh/logs 的最近失败记录）。
   // 名字键优先（日志点名 = 包名或挂载名），目录键兜底（两个名字不同名的同一插件，
   // 2026-11-21 实录：日志 dsh-suggest-actions ↔ patch 条目 dsh-suggestion-chips）。
+  // 已安装条目按 profile 隔离日志：web 的失败不能污染 desktop 看板。
+  // 工作区与无法识别 profile 的 HOST-LOG 条目才使用全局日志兜底。
+  const useProfileLogs =
+    item.installed &&
+    item.profile &&
+    item.profile !== 'workspace' &&
+    item.profile !== 'host-log' &&
+    logFailuresByProfile instanceof Map
+  const scopedLogFailures = useProfileLogs ? logFailuresByProfile.get(item.profile) : logFailures
+  const scopedLogFailuresByDir = useProfileLogs ? logFailuresByDirByProfile?.get(item.profile) : logFailuresByDir
   const hostLogHit =
-    logFailures?.get(pkg.name || item.name) ?? (dir ? logFailuresByDir?.get(realpathOf(dir)) : null) ?? null
+    scopedLogFailures?.get(pkg.name || item.name) ?? (dir ? scopedLogFailuresByDir?.get(realpathOf(dir)) : null) ?? null
   if (item.installed && item.state !== LIFECYCLE_STATE.DISABLED && hostLogHit) {
     issues.push(`宿主日志异常: ${hostLogHit}`)
     if (healthStatus === HEALTH_STATUS.HEALTHY) healthStatus = HEALTH_STATUS.WARNING
@@ -714,6 +732,7 @@ export function inspectPluginItem(
     ...item,
     name: pkg.name || item.name,
     version: pkg.version || '0.0.0',
+    targetVersion: effectiveTarget,
     buildStatus: build.status,
     score: audit.overallScore,
     status: healthStatus,
@@ -750,20 +769,30 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   })
   const asarPackages = listAsarDshPackages()
   const logFailures = new Map()
+  const logFailuresByProfile = new Map()
   let logFailuresByDir = new Map()
+  const logFailuresByDirByProfile = new Map()
   let diagRuns = []
   if (scanInstalled) {
     try {
       // 优先匹配宿主运行与启动日志，防止每日 maintain-*.log / env-sweeper-*.log 把 dsh-web.log 顶出窗口
       const diag = diagnoseLogs({ limit: 5, pattern: '^(?:startup-|dsh-web)' })
       diagRuns = diag.runs || []
+      const addFailure = (map, key, error) => {
+        if (key && !map.has(key)) map.set(key, error)
+      }
       for (const r of diagRuns) {
+        const profile = r.meta?.profile || (/^dsh-web(?:\.|$)/.test(r.file) ? 'web' : null)
+        const profileFailures = profile ? (logFailuresByProfile.get(profile) ?? new Map()) : null
+        if (profile && profileFailures && !logFailuresByProfile.has(profile)) logFailuresByProfile.set(profile, profileFailures)
         for (const fp of r.failedPlugins || []) {
-          const k = fp.package || fp.plugin
-          if (k && !logFailures.has(k)) logFailures.set(k, fp.error || '启动失败')
+          const key = fp.package || fp.plugin
+          addFailure(logFailures, key, fp.error || '启动失败')
+          if (profileFailures) addFailure(profileFailures, key, fp.error || '启动失败')
         }
         for (const ie of r.inactiveEntries || []) {
-          if (ie.package && !logFailures.has(ie.package)) logFailures.set(ie.package, ie.error || '未激活')
+          addFailure(logFailures, ie.package, ie.error || '未激活')
+          if (profileFailures) addFailure(profileFailures, ie.package, ie.error || '未激活')
         }
       }
     } catch {}
@@ -783,6 +812,15 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
           break
         }
       }
+    }
+    // 安装条目按 profile 读取日志，避免 web 的失败污染 desktop 看板。
+    for (const [prof, failures] of logFailuresByProfile) {
+      const byDir = new Map()
+      for (const [k, err] of failures) {
+        const d = resolveInstalledPluginDir(k, prof, dshHome)
+        if (d) byDir.set(realpathOf(d), err)
+      }
+      logFailuresByDirByProfile.set(prof, byDir)
     }
     rawList.push(
       ...discoverHostLogOnlyPlugins(diagRuns, rawList, {
@@ -811,6 +849,8 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
       hostScopePackages,
       logFailures,
       logFailuresByDir,
+      logFailuresByProfile,
+      logFailuresByDirByProfile,
     }),
   )
 

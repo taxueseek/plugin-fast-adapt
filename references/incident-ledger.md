@@ -75,6 +75,17 @@
 - **断言数写在四份文档 13 处**。三份 README 各改过 76 次、SKILL.md 64 次，相当一部分只是为了跟上这个数字；旧门禁自己另有一份写法表，徽章与英文简介的「N built-in checks」不在其中——rebase 后简介写着 313 而门禁是绿的。现在 `lib/doc-count.mjs` 只有一张写法表：`sync-doc-count.mjs`（`npm run docs:sync`）用它写，文档门禁用同一张表核对，表外的写法（「自检/断言/assert」附近出现别的数字）同样拦下。回归=docs.test.mjs「断言数同步」「文档里的断言数与实际一致」。
 - **上游包去留状态抄成两份**。env-doctor 的 `RETIRED_PACKAGES` 与 plugin-audit 的 `RISKY_IMPORTS` 有 3 个包重叠，上游再移除一个包时漏改一处就是一类检查失明。收成 `lib/upstream-packages.mjs` 一张带 `removed` 标记的表，两类判据各取子集；门禁扫描非测试代码，这些包名不许再以字面量出现在别处。回归=docs.test.mjs「上游包去留表只有一份」。
 
+## 2026-12-01 桌面巡检误报三笔（回归用例在 scripts/self-test/）
+
+- **APP 目标版本被全局 `--target` 覆盖**。`fleet-sweep` 摘要已按平台写出 `app=0.2.2-rc.5`，但 `inspectPluginItem` 用 `targetVersion || platformTarget`，显式传 npm `0.2.3-alpha.3` 时桌面条目仍按 alpha.3 审计，React 19 等要求被误报。判据=APP 的 `platformTarget` 必须优先，`--target` 只修饰 Web/核心条目；每条结果新增 `targetVersion` 便于回溯。回归=`fleet.test.mjs`「APP 插件按桌面宿主版本审计」。
+- **web 宿主日志污染 desktop 看板**。`diagnoseLogs` 已从 startup 头部解析 `meta.profile`，但 fleet 把失败记录拍平成全局 Map，导致 desktop 条目关联 `~/.dsh/profiles/web/...` 的模块错误。判据=安装条目按 profile 分桶读取失败记录，目录键也按同 profile 解析；工作区与未知 profile 的 HOST-LOG 条目才使用全局兜底。回归=`fleet.test.mjs`「安装插件只关联同 profile 的宿主日志」。
+- **`dsh-client-store` 静态链接被报成 Node 包缺失**。官方 `v0.2.3-alpha.2/client-packages-dynamic-plugins` 指南明确它仍静态链接、不以 Node 包形式存在；审计的浏览器共享模块白名单漏了它，桌面看板因此把多款正常客户端插件判为 broken。判据=把它纳入 `CLIENT_PLATFORM_MODULES`，浏览器 import 不再做物理包存在性检查。回归=`review.test.mjs`「dsh-client-store 静态链接模块不按 Node 包缺失误报」。
+
+## 2026-12-01 高频迭代能力识别（回归用例在 scripts/self-test/host-capabilities.test.mjs）
+
+- **Node 与 React 按具体版本阈值猜能力**。Node 在宿主 `engines.node` 缺失时回退到 `0.2.3-alpha.1` 阈值，React 19 审计回退到 `0.2.3-alpha.2` 阈值；桌面 APP 与 npm 宿主错位、未来版本或跳过中间版本时会误报。修法=新增 `lib/host-capabilities.mjs`，Node 只读宿主 `engines.node`，React 从 `dsh-web-frontend` 依赖声明提取主版本与最低兼容版本，ToolRegistry 从 `dsh-tools` 类型/源码读取方法，客户端静态模块从 Web 前端 bundle 的 `__ModuleLoader__.load({id})` 与模块表键提取；APP 通过 asar 只读文件表与文件内容走同一探测逻辑。能力缺失返回 unknown，不再按版本猜。回归=Node 无引擎声明时 unknown、React 18/19 与任意版本号交叉验证、ToolRegistry 四方法、客户端静态模块两种 bundle 写法。
+- **根目录 `client.js` 未被识别为客户端文件**。旧正则只匹配 `client/` 目录或 `*.client.js`，根目录 `client.js` 走 Node 包物理存在性检查，导致浏览器静态模块被误报缺失。修法=客户端文件形态补根目录 `client.js`/`web.js`/`ui.js`。回归=`review.test.mjs` 的 `dsh-client-store` 用例。
+
 ## 待入库（有事故记录、还没切片）
 
 - 扫描根重复报：`src` 与同级 `client`/`web`/`ui` 一并扫，`lib`/`dist` 是构建产物只在没有源码根时退回，否则同一处命中按两份文件重复报（2026-10-25 实录）。

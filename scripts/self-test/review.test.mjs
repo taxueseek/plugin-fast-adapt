@@ -7,6 +7,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
+import { checkNodeRuntime } from '../env-doctor.mjs'
+import { runQuickSmoke } from '../quick-smoke.mjs'
+import { CHECK_VERDICT } from '../lib/run-states.mjs'
 import * as nativePlugin from '../../lib/index.js'
 
 const SCRIPTS = path.resolve(import.meta.dirname, '..')
@@ -336,4 +339,129 @@ test('run --compact：包含小写 critical/high 的 code-scan 阻断项', () =>
   if (parsed.verdict === 'FAIL') {
     assert.ok(parsed.blockers.some((b) => b.source === 'scan'), 'FAIL 时 blockers 必须包含小写 critical/high 的 scan 命中')
   }
+})
+
+test('env-doctor：checkNodeRuntime 只按宿主 engines.node 校验', () => {
+  const host = { version: '9.9.9', location: null }
+  const capabilities = { nodeRange: '^24.22.3 || >=26.13.1' }
+  assert.strictEqual(checkNodeRuntime(host, 'v24.22.3', capabilities).verdict, CHECK_VERDICT.PASS)
+  assert.strictEqual(checkNodeRuntime(host, 'v26.13.1', capabilities).verdict, CHECK_VERDICT.PASS)
+  assert.strictEqual(checkNodeRuntime(host, 'v24.9.0', capabilities).verdict, CHECK_VERDICT.FAIL)
+  assert.strictEqual(checkNodeRuntime(host, 'v26.12.0', capabilities).verdict, CHECK_VERDICT.FAIL)
+  assert.strictEqual(checkNodeRuntime(host, 'v22.14.0', capabilities).verdict, CHECK_VERDICT.FAIL)
+  assert.strictEqual(checkNodeRuntime(host, 'v26.13.1').verdict, CHECK_VERDICT.UNKNOWN)
+})
+
+test('audit：v0.2.3-alpha.2+ 客户端 React 19 运行时核查', () => {
+  // 1. dependencies 绑定 React 18 → HIGH
+  const dirBundled = tmpPluginDir('react18-bundled')
+  fs.writeFileSync(
+    path.join(dirBundled, 'package.json'),
+    JSON.stringify({
+      name: 'client-react18-bundled',
+      version: '1.0.0',
+      main: 'index.js',
+      dependencies: { react: '^18.3.1' },
+    }),
+  )
+  fs.writeFileSync(path.join(dirBundled, 'index.js'), 'export function apply() {}')
+  const r1 = auditPlugin(dirBundled, { targetVersion: '9.9.9', capabilities: { reactMajor: 19, reactRange: '^19.3.1' } })
+  assert.ok(
+    r1.findings.some((f) => f.severity === 'HIGH' && f.title.includes('非 React 19')),
+    'dependencies 绑定 React 18 时应报 HIGH',
+  )
+
+  // 2. peerDependencies / devDependencies 锁定 React 18 → MEDIUM
+  const dirPeer = tmpPluginDir('react18-peer')
+  fs.writeFileSync(
+    path.join(dirPeer, 'package.json'),
+    JSON.stringify({
+      name: 'client-react18-peer',
+      version: '1.0.0',
+      main: 'index.js',
+      peerDependencies: { react: '^18.2.0', 'react-dom': '^18.2.0' },
+      devDependencies: { '@types/react': '^18.3.0' },
+    }),
+  )
+  fs.writeFileSync(path.join(dirPeer, 'index.js'), 'export function apply() {}')
+  const r2 = auditPlugin(dirPeer, { targetVersion: '9.9.9', capabilities: { reactMajor: 19, reactRange: '^19.3.1' } })
+  assert.ok(
+    r2.findings.some((f) => f.severity === 'MEDIUM' && f.title.includes('未覆盖 React 19')),
+    'peerDependencies / devDependencies 锁定 React 18 时应报 MEDIUM',
+  )
+  // 旧目标版本（0.2.2-rc.5）不触发 React 19 告警
+  const rOld = auditPlugin(dirPeer, { targetVersion: '0.1.0', capabilities: { reactMajor: 18, reactRange: '^18.2.0' } })
+  assert.ok(!rOld.findings.some((f) => f.title.includes('React 19')), '旧宿主目标不应误报 React 19')
+
+  // 3. 已升级 React 19 → 干净
+  const dir19 = tmpPluginDir('react19-ok')
+  fs.writeFileSync(
+    path.join(dir19, 'package.json'),
+    JSON.stringify({
+      name: 'client-react19-ok',
+      version: '1.0.0',
+      main: 'index.js',
+      peerDependencies: { react: '^19.3.1', 'react-dom': '^19.3.1' },
+      devDependencies: { '@types/react': '~19.3', '@types/react-dom': '~19.3' },
+    }),
+  )
+  fs.writeFileSync(path.join(dir19, 'index.js'), 'export function apply() {}')
+  const r3 = auditPlugin(dir19, { targetVersion: '9.9.9', capabilities: { reactMajor: 19, reactRange: '^19.3.1' } })
+  assert.ok(!r3.findings.some((f) => f.title.includes('React 19')), 'React 19 声明应通过核查')
+})
+
+test('audit：dsh-client-store 静态链接模块不按 Node 包缺失误报', () => {
+  const dir = tmpPluginDir('client-store-static')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    name: 'client-store-static-demo',
+    version: '1.0.0',
+    main: 'index.js',
+    dsh: { client: { platform: 'web' } },
+  }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+  fs.writeFileSync(path.join(dir, 'client.js'), "import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'\nexport { createSnapshotStore }\n")
+
+  const report = auditPlugin(dir, {
+    targetVersion: '0.2.2-rc.5',
+    hostInfo: {
+      version: '0.2.2-rc.5',
+      location: tmpPluginDir('client-store-static-host'),
+      asarPackages: new Set(['@deepseek-ai/dsh-base']),
+    },
+    capabilities: { clientStaticModules: new Set(['@deepseek-ai/dsh-client-store']) },
+  })
+  assert.ok(
+    !report.findings.some((finding) => finding.title.includes('@deepseek-ai/dsh-client-store')),
+    `dsh-client-store 由浏览器模块表静态提供，不应报物理缺失：${JSON.stringify(report.findings)}`,
+  )
+})
+
+test('quick-smoke：支持 v0.2.3-alpha.2 ToolRegistry 新契约方法（getAll / include / setRoot / restrict）', async () => {
+  const dir = tmpPluginDir('tool-registry-smoke')
+  fs.writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'tool-registry-smoke',
+      version: '1.0.0',
+      type: 'module',
+      main: 'index.js',
+    }),
+  )
+  fs.writeFileSync(
+    path.join(dir, 'index.js'),
+    [
+      "export const name = 'tool-registry-smoke'",
+      "export const inject = ['tools']",
+      'export function apply(ctx) {',
+      "  const dispose = ctx.tools.register({ name: 'demo_tool', description: 'demo', parameters: { type: 'object' }, execute: async () => ({}) })",
+      "  ctx.tools.include({ getAll: () => [{ name: 'included_tool', description: 'inc', parameters: { type: 'object' }, execute: async () => ({}) }] })",
+      "  if (ctx.tools.getAll().length !== 2) throw new Error('getAll count mismatch')",
+      '  ctx.tools.restrict({ deny: [] })',
+      "  if (typeof dispose !== 'function') throw new Error('register must return dispose')",
+      '}',
+    ].join('\n'),
+  )
+  const res = await runQuickSmoke(dir)
+  assert.strictEqual(res.success, true, `冒烟应通过，实得: ${res.error}`)
+  assert.strictEqual(res.registeredTools.length, 2, '应记录 register 与 include 合并后的 2 个工具')
 })

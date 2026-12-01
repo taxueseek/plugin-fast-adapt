@@ -32,6 +32,7 @@ node scripts/env-doctor.mjs <插件目录> --brief
 `--brief` 把 `installedPlugins` 的 patch 行原文换成计数、进程命令截断到 120 字符，本机实测 80.5KB → 4.5KB（约省 2.1 万 token）。日常诊断八段结论都在；要逐条看挂载行或完整进程命令时去掉 `--brief`。输出 JSON，本车道重点看八段：
 
 - `globalDsh`：全局安装的 DSH 版本和位置
+- `nodeRuntime`：当前 Node.js 版本与宿主 `engines.node` 的匹配判定（`v0.2.3-alpha.1` 起 DSH 要求 `^24.22.3 || >=26.13.1`，不满足时 `verdict: fail` 并给出升级提示）
 - `desktopApp`：桌面 APP 自己捆的宿主版本（从 `app.asar` 只读取出）。APP 不用 npm 全局那份宿主，两者错开时带 `mismatch`：desktop profile 的结论以 APP 版本为准
 - `ghostHost`：运行中的宿主进程是不是在跑旧代码。比进程启动时间与磁盘变更时间（安装目录/`package.json`/git 最后提交），超过 120 秒容差判 `stale`；`no-running-host` 只是没开宿主，`unknown`（Windows 无 `ps etime`、桌面 renderer）写明原因不猜。改完 Host 侧代码不重启就属于这一类
 - `falseGreen`：插件 `tsconfig` 的 `paths` 指向不存在的 checkout（M1）。TypeScript 静默回落到 `node_modules` 的已发布类型，`typecheck` 全绿而实际类型是旧的；带 `findings`（alias、目标、解析后的绝对路径）与修复建议
@@ -39,11 +40,11 @@ node scripts/env-doctor.mjs <插件目录> --brief
 - `sharedFarmFindings`：共享 node_modules 农场（`~/.dsh/profiles/node_modules`）的悬空软链，带 `brokenCount` 与 `hostBackedBroken`（指向宿主安装树的是「宿主升级后包被移除」那一类，标 critical）
 - `runningProcesses`：正在跑的 DSH 宿主进程（改 Host 侧代码后必须重启它）
 - `activation`：插件启用就绪度。构建产物在不在、各 profile 挂没挂载、声明的 inject 服务在该 profile 有没有提供方特征（Cordis 静默 pending 风险）。目标不是插件形态（package.json 无 `dsh` 命名空间、无 `@deepseek-ai/*` 依赖）时记 `N/A` 不检查，否则按插件规则跑纯工具仓会把「无 main 入口」误报成 ERROR（2026-10-25 自审实录）。入口解析按 Node 语义，`exports['.']` 优先于 `main`，无 `main` 但入口写在 `exports` 的包不会再被误报
-- `activation.client`：客户端半（dsh.client）三层判定，声明形状（合成器 boot 即 throw）、`./client` 产物（报 client bundles not found）、inject 目标名册死链（entry 卡 loading，整次 web boot 失败）。web profile 与桌面 APP 共用同一套 platform:web 前端，两端一视同仁。宿主 bundle 里按 profile 名开关的行（`disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"`，如 `ui-sidebar-browser`）只算进对应 profile 的名册，web 上 inject 它会如实报死链；其他判不了的 `!!js` 表达式按两端都有处理。名册证据分强弱：宿主内置、bundles 列名、overlay 挂载行为属强证据直过；包在依赖里但无行证据报 info 弱档让人确认（宿主是否自动挂载，静态分析判不了）。2026-10-25 实录：宿主半冒烟全绿、桌面 APP 起不来，真凶就是客户端半死注入
+- `activation.client`：客户端半（dsh.client）三层判定，声明形状（合成器 boot 即 throw）、`./client` 产物（报 client bundles not found）、inject 目标名册死链（entry 卡 loading，整次 web boot 失败）。web profile 与桌面 APP 共用同一套 platform:web 前端，两端一视同仁。注意自 `v0.2.3-alpha.2`（`client-packages-dynamic-plugins`）起，`ui-slots`、`ui-primitives`、`ui-dockkit` 改为带 `immediately: true` 的动态插件包，自定义完整 Web `cordis.yml` 必须在 `ui-renderer` 之前列出这三行。宿主 bundle 里按 profile 名开关的行（`disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"`，如 `ui-sidebar-browser`）只算进对应 profile 的名册，web 上 inject 它会如实报死链；其他判不了的 `!!js` 表达式按两端都有处理。名册证据分强弱：宿主内置、bundles 列名、overlay 挂载行为属强证据直过；包在依赖里但无行证据报 info 弱档让人确认（宿主是否自动挂载，静态分析判不了）。2026-10-25 实录：宿主半冒烟全绿、桌面 APP 起不来，真凶就是客户端半死注入
 
 ## 三类高频环境故障
 
-**覆盖层旧包优先解析。** `overlayFindings` 非空时先处理覆盖层再谈别的。这是 issue #263 那一类事故：宿主升级后覆盖层里残留旧包，旧包优先解析导致运行时装载冲突，而且只换文件不重启宿主还会复现。上游已移除的包若被 overlay 显式补挂（`- insert:` 行）则降级 info，那是刻意保留的兼容垫片不是意外残留，直接拆会弄断还 require 它的旧插件，确认全部消费方改净后再清。
+**覆盖层旧包与 bundle 包解析变化。** `overlayFindings` 非空时先处理覆盖层再谈别的。这是 issue #263 那一类事故：宿主升级后覆盖层里残留旧包，在 `0.2.3-alpha.2` 之前旧包会优先解析导致运行时装载冲突，而且只换文件不重启宿主还会复现。注意自 `v0.2.3-alpha.2`（`bundle-row-package-selection`）起，bundle 在 `dependencies` / `optionalDependencies` 中声明的插件行改为加载 bundle 自己的包，不再被 `<profile>/node_modules` 中的同名包替换——一方面减少了三方旧依赖拖死内置行的风险，另一方面若确实要在 profile 里替换内置行，不能再靠装同名包，须在 `cordis.patch.yml` 中 `disabled: true` 原行并按相对路径（如 `./node_modules/.../lib/index.js`）插入新行。上游已移除的包若被 overlay 显式补挂（`- insert:` 行）则降级 info，那是刻意保留的兼容垫片不是意外残留，直接拆会弄断还 require 它的旧插件，确认全部消费方改净后再清。
 
 ```sh
 node scripts/env-heal.mjs           # dry-run，只报告

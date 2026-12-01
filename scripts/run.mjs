@@ -672,7 +672,12 @@ if (guideRoot && windowLocal && windowTarget) {
 // 5. 体检（进程内，复用扫描结果与宿主信息交叉版本建议）
 let auditReport = null
 try {
-  auditReport = auditPlugin(pluginDir, { scanResult, targetVersion: windowTarget, hostInfo: env.globalDsh ?? null })
+  auditReport = auditPlugin(pluginDir, {
+    scanResult,
+    targetVersion: windowTarget,
+    hostInfo: env.globalDsh ?? null,
+    capabilities: windowTarget === env.globalDsh?.version ? env.hostCapabilities : null,
+  })
   stages.audit = { status: STAGE_STATUS.OK, scores: auditReport.scores, overallScore: auditReport.overallScore, findings: auditReport.findings.length }
 } catch (err) {
   stages.audit = { status: STAGE_STATUS.ERROR, error: err.message?.slice(0, 500) }

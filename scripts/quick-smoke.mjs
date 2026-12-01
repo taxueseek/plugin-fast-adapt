@@ -62,12 +62,26 @@ class MockContext {
     this.provide('tools', {
       register: (toolDef) => {
         if (toolDef && toolDef.name) registeredTools.set(toolDef.name, toolDef)
+        return () => {
+          if (toolDef && toolDef.name) registeredTools.delete(toolDef.name)
+        }
       },
       add: (toolDef) => {
         if (toolDef && toolDef.name) registeredTools.set(toolDef.name, toolDef)
       },
       get: (name) => registeredTools.get(name),
+      getAll: () => Array.from(registeredTools.values()),
       list: () => Array.from(registeredTools.values()),
+      include: (registry) => {
+        if (registry && typeof registry.getAll === 'function') {
+          for (const def of registry.getAll()) {
+            if (def && def.name) registeredTools.set(def.name, def)
+          }
+        }
+        return () => {}
+      },
+      setRoot: () => () => {},
+      restrict: () => () => {},
     })
 
     // 斜杠命令服务：插件注册 /fast-adapt、/fast-audit 等命令。
@@ -83,8 +97,11 @@ class MockContext {
     }
     this.provide('command', (name, description) => makeCommand(name, description))
     this.provide('commands', {
-      register: (name, description) => makeCommand(name, description),
-      list: () => Array.from(registeredCommands.entries()).map(([name, description]) => ({ name, description })),
+      register: (def) => {
+        if (def?.name) registeredCommands.set(def.name, def)
+        return () => registeredCommands.delete(def.name)
+      },
+      list: () => Array.from(registeredCommands.values()),
     })
 
     this.scope = {

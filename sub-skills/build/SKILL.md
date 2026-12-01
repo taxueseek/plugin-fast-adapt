@@ -15,7 +15,8 @@ node scripts/scaffold.mjs <namespace>/<name> --form tool|hook|service|config|llm
 
 它只做确定性的事，不碰裁量：
 
-- **五件套生成**：`package.json`（免构建纯 ESM 不变量：`type: module`、main 与 exports 双指 `lib/index.js`、files 含挂载层）、按形态的完整入口实现（tool 用 raw JSON Schema 注册、hook 走 waterfall 并显式 `next()`、service 继承宿主 Service 并注册服务名、config 导出真 Schemastery Schema、llm-adapter 继承宿主 LlmAdapter 并注册路由；入口里的能力是能跑通的起点实现，换成你的即可）、`cordis.patch.yml` 最小挂载条目（没有它装了不生效，`env-doctor` 的 activation 查的就是这层）、`dsh-plugin.naming.json`、README 加 `.gitignore`
+- **五件套生成**：`package.json`（免构建纯 ESM 不变量：`type: module`、main 与 exports 双指 `lib/index.js`、files 含挂载层、`engines.node` 对齐 DSH `0.2.3-alpha.1+` 的 `^24.22.3 || >=26.13.1`）、按形态的完整入口实现（tool 用 raw JSON Schema 注册并遵循 `ToolRegistry` 契约、hook 走 waterfall 并显式 `next()`、service 继承宿主 Service 并注册服务名、config 导出真 Schemastery Schema、llm-adapter 继承宿主 LlmAdapter 并注册路由；入口里的能力是能跑通的起点实现，换成你的即可）、`cordis.patch.yml` 最小挂载条目（没有它装了不生效，`env-doctor` 的 activation 查的就是这层）、`dsh-plugin.naming.json`、README 加 `.gitignore`
+- **客户端插件额外契约（DSH `0.2.3-alpha.2+`）**：Web 与 Desktop 客户端已升级为 **React 19**（不再支持 React 18），客户端插件须将 `react` / `react-dom` 设为 `peerDependencies: "^19.3.1"`、`@types/react` / `@types/react-dom` 设为 `"~19.3"` 并保持构建期 external（`react`、`react/jsx-runtime`、`react-dom`、`react-dom/client`）；引用 `@deepseek-ai/dsh-client-ui-slots` / `ui-primitives` / `ui-dockkit` 推荐通过 `<包名>/client` 子路径（它们已转为 `immediately: true` 动态插件包）。
 - **命名投影**：loader id、service、tool、command、skill、event、route 全部按上游 naming-conventions 的 collision-resistant 规则从 coordinate 推导，生成物已过上游 validate-names 的 `--strict` 校验（0 错误 0 警告）
 - **当场验证（两层，缺一层报一层）**：tool/hook 走零依赖内存冒烟；五形态都走真基类装载，本机装了宿主时用真实 `@deepseek-ai/*` 基类 import 入口，验基类 API 用对没对（Service 继承与 `super(ctx, name)`、Schema 真校验、LlmAdapter 继承与路由注册）。本机没装宿主时如实跳过，不伪造通过
 
