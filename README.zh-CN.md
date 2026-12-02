@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-346项断言-brightgreen.svg)](#依赖与自检)
 
-[English](README.md) | 简体中文 | [日本語](README.ja.md) · 最新实机验证：**DSH `0.2.2-rc.5`**（官方指南覆盖 18 个版本）· [安全姿态](#安全姿态)
+[English](README.md) | 简体中文 | [日本語](README.ja.md) · 最新实机验证：**DSH `0.2.3-alpha.3`**（alpha 通道；官方指南覆盖至 `0.2.3-alpha.2`，共 20 个版本）· [安全姿态](#安全姿态)
 
 </div>
 
@@ -54,12 +54,12 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 ## 运行效果速览
 
 ```text
-插件 my-plugin@1.2.0 × 宿主 0.2.2-rc.5（窗口 0.2.1-rc.1 → 0.2.2-rc.4）
-  扫描      0 处破坏性命中（18 版官方指南 + Release Notes 虚拟指南）
+插件 my-plugin@1.2.0 × 宿主 0.2.3-alpha.3（窗口 0.2.1-rc.1 → 0.2.3-alpha.2）
+  扫描      0 处破坏性命中（20 版官方指南 + Release Notes 虚拟指南）
   体检      100/100（性能 100 / 弹性 100 / 预算 100 / 生命周期 100）
   冒烟      4ms 通过（内存级 Cordis Mock，未声明 inject 零违规）
   类型检查   PASS
-  诚实提示   0.2.2-rc.5 尚无官方指南文档，覆盖上限停在 0.2.2-rc.4
+  诚实提示   0.2.3-alpha.3 尚无官方指南文档，覆盖上限停在 0.2.3-alpha.2
 ```
 
 ## 为什么用 plugin-fast-adapt
@@ -136,7 +136,7 @@ node scripts/fleet-sweep.mjs --workspace       # 仅扫描当前工作区源码�
 node scripts/fleet-sweep.mjs --web             # 仅查看 Web 平台插件
 node scripts/fleet-sweep.mjs --app             # 仅查看 Desktop (APP) 桌面端插件
 node scripts/fleet-sweep.mjs --disabled        # 仅查看被标记 disabled 或未激活的插件清单与原因
-node scripts/fleet-sweep.mjs --target 0.2.2-rc.5 --apply-compat # 批量修补 0 破坏命中的 package.json
+node scripts/fleet-sweep.mjs --target 0.2.3-alpha.3 --apply-compat # 批量修补 0 破坏命中的 package.json
 node scripts/fleet-sweep.mjs --pr-ready [--offline]  # 筛出可向原仓安全提 PR 的插件（落后/脏工作区会被拦）
 ```
 

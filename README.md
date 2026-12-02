@@ -8,7 +8,7 @@ When DSH updates, plugins often break silently due to SDK shifts, leftover cache
 
 [![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#dependencies) [![Self-test](https://img.shields.io/badge/self--test-346%20passing-brightgreen.svg)](#dependencies)
 
-English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) · Latest field-verified: **DSH `0.2.2-rc.5`** (18 official guide versions) · [Safety posture](#safety-posture)
+English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) · Latest field-verified: **DSH `0.2.3-alpha.3`** (alpha channel; 20 official guide versions through `0.2.3-alpha.2`) · [Safety posture](#safety-posture)
 
 </div>
 
@@ -54,12 +54,12 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 ## What it looks like
 
 ```text
-Plugin my-plugin@1.2.0 × Host 0.2.2-rc.5 (window 0.2.1-rc.1 → 0.2.2-rc.4)
-  scan       0 breaking hits (18 official guides + Release Notes virtual guides)
+Plugin my-plugin@1.2.0 × Host 0.2.3-alpha.3 (window 0.2.1-rc.1 → 0.2.3-alpha.2)
+  scan       0 breaking hits (20 official guides + Release Notes virtual guides)
   audit      100/100 (perf 100 / resilience 100 / budget 100 / lifecycle 100)
   smoke      PASS in 4ms (in-memory Cordis mock, 0 undeclared-inject violations)
   typecheck  PASS
-  note       0.2.2-rc.5 has no vendor guide yet — coverage stops at 0.2.2-rc.4
+  note       0.2.3-alpha.3 has no vendor guide yet — coverage stops at 0.2.3-alpha.2
 ```
 
 ## Why plugin-fast-adapt
@@ -136,7 +136,7 @@ node scripts/fleet-sweep.mjs --workspace       # workspace source plugins only
 node scripts/fleet-sweep.mjs --web             # Web profile plugins only
 node scripts/fleet-sweep.mjs --app             # Desktop (APP) profile plugins only
 node scripts/fleet-sweep.mjs --disabled        # disabled/inactive plugins and reasons
-node scripts/fleet-sweep.mjs --target 0.2.2-rc.5 --apply-compat # batch adapt zero-hit plugins
+node scripts/fleet-sweep.mjs --target 0.2.3-alpha.3 --apply-compat # batch adapt zero-hit plugins
 node scripts/fleet-sweep.mjs --pr-ready [--offline]  # shortlist plugins safe to PR upstream (stale/dirty ones are blocked)
 ```
 

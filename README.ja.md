@@ -2,11 +2,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | 日本語
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D22.13-blue.svg)](package.json) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#依存関係とセルフテスト) [![Self-test](https://img.shields.io/badge/self--test-346%20passing-brightgreen.svg)](#依存関係とセルフテスト)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D20.11-blue.svg)](package.json) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#依存関係とセルフテスト) [![Self-test](https://img.shields.io/badge/self--test-346%20passing-brightgreen.svg)](#依存関係とセルフテスト)
 
 > **組み込みの安全設計。** 主要な診断・走査コマンド（`env-doctor`、`code-scan`、`plugin-audit`、`log-doctor`、`seams`）は厳格な読み取り専用です（`run-log` も読み取り専用で、`sanitize --out <file>` のみ指定パスへ書き込みます）。`env-heal` はデフォルトで dry-run であり、実行時も直接削除せず `~/.dsh/.trash/` へ退避します。コードの自動修正は機械的に判定可能な 3 種類に限定され、明示的な `--apply` / `--apply-compat` 指定時のみ書き込み、事前に `.pfa-backup/` へバックアップします（`.gitignore` および公開ゲートで誤同梱を防止）。DSH 本体や `~/.dsh` 設定は一切変更せず、デフォルトではローカル環境にアンカーしてネットワーク要求ゼロで動作します。
 
-> **DSH は新しいバージョンをリリースするたびに、既存のプラグインが起動できなくなることがあります。** このスキルはベンダー公式のアップグレードガイドを直接読み込み、プラグインのコードを走査して、どの破壊的変更に踏み込んだかと、ベンダー自身の修正手順を報告します。さらに、コマンド 1 つで動作するプラグインをゼロから生成して検証することもできます。**0.2.2-rc.4 まで対応、0.2.2-rc.5 で実機検証済み**: 公式ガイドは `v0.1.7-rc.2` から `0.2.2-rc.4` まで 18 バージョンをカバーし（ガイド項目が未整備の版は公式 Release Note を仮想ガイドとして補完）、最新の `next` チャネルおよびローカルグローバルホスト **0.2.2-rc.5**（デスクトップ APP 同梱版 `0.2.2-rc.2`）で実機検証済みです——バージョン解決は正直に `up-to-date-on-channel` と判定し、`v0.2.2-rc.5` シグネチャスナップショットを保存、ヘルスチェック 100/100・インメモリスモーク 4ms を通過しました。`0.2.2-rc.5` にはまだ公式ガイド文書が存在しないため、台帳は「`0.2.2-rc.4` までしかカバーされておらずクリーンとは言い切れない」と正直に明示します。ローカル環境への権威アンカー、Release Note からの破壊的変更抽出、フリート全体の多次元一括管理にも対応しています。
+> **DSH は新しいバージョンをリリースするたびに、既存のプラグインが起動できなくなることがあります。** このスキルはベンダー公式のアップグレードガイドを直接読み込み、プラグインのコードを走査して、どの破壊的変更に踏み込んだかと、ベンダー自身の修正手順を報告します。さらに、コマンド 1 つで動作するプラグインをゼロから生成して検証することもできます。**DSH `0.2.3-alpha.3` に対応、公式ガイドは `0.2.3-alpha.2` までの 20 バージョンを収録**：npm の `alpha` チャネル最新版 `0.2.3-alpha.3` で実機検証済みです。`0.2.3-alpha.3` にはまだ公式ガイド文書がないため、カバレッジ台帳は上限を `0.2.3-alpha.2` と明示し「クリーンとは言い切れない」と警告します。デスクトップ APP は npm ホストと版がずれるため、`app.asar` 内蔵ホストを別途検出します。Node 要件、React メジャー版、ToolRegistry メソッド、クライアント静的モジュールも宿主パッケージ面から検出し、バージョン番号だけで推測しません。
 
 > **実行と権限の境界。** `quick-smoke` と `write-gate` はシミュレーションではなく、プラグインの入口モジュールを import して**現在の Node プロセス内で**実際に実行します（`node:vm`・ワーカースレッド・サブプロセスなし）。そのため実行ユーザーと同じ権限でファイル・ネットワーク・環境変数へアクセスします。自分で書いた、またはレビュー済みのコードのみに実行し、出所不明のディレクトリには使わないでください。隔離環境での検証には `--real-smoke`（クリーンな profile での実インストール・起動）を使用してください。詳細は[セキュリティ姿勢](#セキュリティ姿勢)。
 
@@ -15,7 +15,7 @@
 | | |
 | --- | --- |
 | 上流が新バージョンをリリース | 変更不要ですぐ使える（ベンダーのソースとリリースノートを直接読む。手作りカードは不要） |
-| DSH ホスト対応 | `v0.1.7-rc.2` から **0.2.2-rc.4** まで（18 バージョン、公式 Release Note の仮想ガイド変換補完を含む）。最新の `next` チャネルホスト **0.2.2-rc.5**（デスクトップ APP 同梱版 `0.2.2-rc.2`）で実機検証済み。公式ガイド未整備の最新バージョン（`0.2.2-rc.5` 等）ではカバレッジ台帳が上限を明示し「クリーンとは言い切れない」と警告 |
+| DSH ホスト対応 | npm `alpha` チャネル最新版 **`0.2.3-alpha.3`** で実機検証済み。公式ガイドは `v0.1.7-rc.2` から **`0.2.3-alpha.2`** まで 20 バージョンを収録。`0.2.3-alpha.3` の公式ガイド未整備はカバレッジ台帳が明示し「クリーンとは言い切れない」と警告。デスクトップ APP は `app.asar` 内蔵ホストを個別検出 |
 | フリート管理ボード | Web / APP インストール済みプラグインとワークスペースのコードをワンクリック走査し、実行状態のライフサイクル行列で表示 |
 | バージョンの権威 | デフォルトではローカルに実装されたホストバージョンに厳格にアンカー（プラン B：ネットワーク要求ゼロ） |
 | 走査の誤検知 | 12 件 → 0（四層ノイズ低減 + 定数の語境界正規表現 + 仮想ガイド重複排除） |
@@ -39,7 +39,7 @@ DSH（DeepSeek Harness）は「すべての機能がプラグインとして存�
 
 ### 利点
 
-- **0.2.2-rc.4 まで対応、0.2.2-rc.5 で実機検証済み**：公式 `docs/upgrade-guide/` と Release Notes を直読みし、`v0.1.7-rc.2` から `0.2.2-rc.4` まで 18 バージョンをカバー（ガイド未整備時は Release Note を仮想ガイドに変換補完）。2026-11-19 に DSH `0.2.2-rc.5`（npm `next` 最新チャネル、デスクトップ APP 同梱版 `0.2.2-rc.2`）で実機検証済み——定版は正直に `up-to-date-on-channel` と判定し、`v0.2.2-rc.5` シグネチャスナップショットを保存、`rc.5` の公式文書未整備を明示。仮想ガイド自動生成と三元バージョン台帳による高速照会にも対応
+- **DSH `0.2.3-alpha.3` に対応、公式ガイド 20 バージョンを収録**：公式 `docs/upgrade-guide/` と Release Notes を直読みし、`v0.1.7-rc.2` から `0.2.3-alpha.2` までをカバー。npm `alpha` チャネル最新版 `0.2.3-alpha.3` で実機検証済みで、同版の公式ガイド未整備は台帳が明示します。デスクトップ APP は内蔵ホストを個別検出し、Node 要件・React メジャー版・ToolRegistry メソッド・クライアント静的モジュールをパッケージ面から読みます
 - **ローカル環境の権威アンカー（ネットワーク依存ゼロ）**：デフォルトのバージョン解決はローカルに実装済みの DSH ホストバージョンに厳格に収束（プラン B、外部ネットワーク要求ゼロ）。公式ソースのネットワーク揺らぎと GitHub レート制限を回避。明示的に `--check-upstream` を付けたときだけ上流を確認
 - **フリート全体の多次元管理ボード**：`fleet-sweep.mjs` がワークスペースのソースコード、インストール済み Web プラグイン、APP デスクトッププラグイン、実行中のプロセスを一括走査し、5 段階ライフサイクル行列ボードを出力。`--apply-compat` による一括安全パッチにも対応。APP プラグインは `app.asar` の実同梱パッケージでスイート存在を判定し（npm ツリーの誤用を廃止）、`Deepseek/` のようなワークスペースのグループディレクトリは 1 階層下にプラグインを発見。`~/.dsh/logs` のホスト起動失敗もボードに連携
 - **PR ベースラインの真源ガード**：他プラグインへ PR を出す前に `run-log.mjs sanitize --pr-draft` と `fleet-sweep.mjs --pr-ready` で `origin/HEAD`・npm 最新版・作業ツリーの清潔さを照合し、ローカルが遅延している・未コミット変更があるときは遮断。期限切れコピーからのブランチ作成による上流分岐を防ぐ
@@ -145,7 +145,7 @@ node scripts/fleet-sweep.mjs --workspace       # ワークスペースのソー�
 node scripts/fleet-sweep.mjs --web             # Web プラットフォームのプラグインのみ
 node scripts/fleet-sweep.mjs --app             # デスクトップ (APP) のプラグインのみ
 node scripts/fleet-sweep.mjs --disabled        # disabled 扱い・未活性のプラグインとその理由
-node scripts/fleet-sweep.mjs --target 0.2.2-rc.5 --apply-compat # 破壊ヒットゼロの package.json を一括修整
+node scripts/fleet-sweep.mjs --target 0.2.3-alpha.3 --apply-compat # 破壊ヒットゼロの package.json を一括修整
 node scripts/fleet-sweep.mjs --pr-ready [--offline]  # 元リポジトリへ安全に PR 出せるプラグインを選別（遅延・汚れ作業ツリーは遮断）
 ```
 
