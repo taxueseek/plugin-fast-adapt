@@ -146,7 +146,7 @@ node scripts/plugin-audit.mjs <插件目录> --guide <guide-root> <本机版本>
 ## 升级顺带查常设规则（可选）
 
 ```sh
-node scripts/standards-scan.mjs <插件目录>        # 7 条机械可判的常设规则，带回溯出处
+node scripts/standards-scan.mjs <插件目录>        # 9 条机械可判的常设规则，带回溯出处
 node scripts/standards-scan.mjs --rules           # 只看规则表与各自的机械判据
 ```
 

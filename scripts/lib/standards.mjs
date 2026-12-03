@@ -84,6 +84,24 @@ export const STANDARDS_RULES = [
     rules: 'Waterfall 扩展点（如 tools/pre-execute、tools/execute、agent/pre-step、approval/request 等）属于责任链流水线，监听器入参接收 (...args, next)。监听器执行完毕后必须调用 return next() 或 return await next(...) 将控制权交回流水线。若缺少 next() 调用，将静默切断整条管道，导致后续工具或模型流程失效。',
     note: '机械判据：只看 `<ctx>.on("<waterfall 事件>", <函数字面量>)` 这一处，取该监听器函数体的配对花括号区间（不是字符窗口），区间内出现代码区裸 `next(` 或把 `next` 作为函数调用实参委托（如 `helper(options, next)`）均算透传；形参收没收到 `next` 决定报告措辞。函数体写多长都不影响判定——2026-11-06 实测：旧实现的 800 字符窗口把 `next()` 写在监听器第 3300 字符处的合法透传报成断链。`.next(` 与 `?.next(` 是别人身上的同名方法，不算透传（同批实测：dsh-ops 的 `?? next()` 被漏读，而集合迭代的 `it.next()` 会被误读成透传，两个方向都要挡）；仅在注释、字符串、`const x = next` 赋值或嵌套函数形参 `(next) => {}` 里出现也不算透传。第二个实参不是函数字面量（具名引用、调用表达式）不判；箭头函数是表达式体（`=> next()`）不判。',
   },
+  {
+    id: 'llm-message-missing-source',
+    title: '调用 llm.stream 构造的 assistant/tool 消息缺少 DSH MessageSource',
+    upstream: 'docs/defensive-patterns/conversation-and-session.zh.md#llm-message-source',
+    severity: 'HIGH',
+    priority: 'P1',
+    rules: 'DSH 内核 `@deepseek-ai/dsh-llm` 的 `LlmRuntime.forAdapter` 与各适配器回放逻辑对 `assistant` 消息直接读取 `message.source.replayState`（不判空），`tool` 消息同样要求 `source` 与 `toolCallId`。插件直接构造发往 `llm.stream()` 的 `assistant` 消息时必须携带 `source: { kind: "model", provider, model }`（或使用 `createAssistantMessage`），否则首次多轮追问必抛 `TypeError: Cannot read properties of undefined (reading \'replayState\')`。',
+    note: '机械判据：仅在加载模块图内存在 `llm.stream(` 调用的插件上生效。扫描代码区中同时带顶层 `content:` 与 `role:`（值含 `\'assistant\'` 或 `\'tool\'`）的对象字面量，排除已有 `source:`、含对象展开 `...`、或同包已在 `llm.stream` 入口按 `role === \'assistant\'` 统一补齐 `source: { kind: \'model\' }` 规范化的情况。纯 UI 气泡 `{ role: \'assistant\', text: \'\' }` 与非 LLM 插件不触发。',
+  },
+  {
+    id: 'llm-stream-chunk-field',
+    title: '消费 llm.stream 的 text-delta/reasoning-delta 错读 .delta 而非 .text',
+    upstream: 'docs/defensive-patterns/conversation-and-session.zh.md#llm-stream-chunk',
+    severity: 'HIGH',
+    priority: 'P1',
+    rules: 'DSH `@deepseek-ai/dsh-llm` 的 `StreamChunk` 对 `text-delta` 与 `reasoning-delta` 定义的文本字段名是 `chunk.text`（而非 OpenAI/Vercel AI SDK 惯用的 `chunk.delta`）。错读 `chunk.delta` 不会抛错，但会静默拼接出空字符串。',
+    note: '机械判据：仅在包含 `llm.stream(` 调用的模块内生效。定位代码区 `<v>.type === \'text-delta\'` 或 `\'reasoning-delta\'` 所在的条件语句/行，若紧随读取 `<v>.delta` 且未读取 `<v>.text`，即判定命中。前端自定义 SSE 事件的 `payload.delta` 不在 `llm.stream` 模块内，不触发。',
+  },
 ]
 
 function normalizeRelPath(p) {
@@ -269,9 +287,19 @@ export function scanStandards(pluginDir, { files = null, entryFile = null, pkg =
   }
 
   let exportNames = []
-  for (const fileEntry of scanned) {
-    const { file, source, lexical } = fileEntry
-    const { code, mask, lineOf } = lexical || prepareLexicalView(source)
+  const preparedFiles = scanned.map((fileEntry) => ({
+    ...fileEntry,
+    _lex: fileEntry.lexical || prepareLexicalView(fileEntry.source),
+  }))
+
+  // 包级信号：只有真正调用 DSH llm.stream 的插件才检查 LLM 消息与流式块契约，避免日志/UI 插件误报
+  const pkgCallsLlmStream = preparedFiles.some(({ _lex }) => hasLlmStreamCall(_lex.code, _lex.mask))
+  const pkgNormalizesAssistantSource = pkgCallsLlmStream && preparedFiles.some(({ _lex }) => hasRoleSourceNormalizer(_lex.code, _lex.mask, 'assistant', 'model'))
+  const pkgNormalizesToolSource = pkgCallsLlmStream && preparedFiles.some(({ _lex }) => hasRoleSourceNormalizer(_lex.code, _lex.mask, 'tool', 'tool'))
+
+  for (const fileEntry of preparedFiles) {
+    const { file, source } = fileEntry
+    const { code, mask, lineOf } = fileEntry._lex
     const lines = codeLines(code)
     const standaloneCli = Boolean(fileEntry.standaloneCli) || isStandaloneCliFile(file, source, scriptRoles)
 
@@ -343,6 +371,29 @@ export function scanStandards(pluginDir, { files = null, entryFile = null, pkg =
         evidence: hit.evidence,
         detail: `${ruleText('waterfall-missing-next')} 监听了 Waterfall 扩展点 \`${hit.event}\`。${hit.why}`,
       })
+    }
+
+    // 规则 8：DSH llm.stream 构造的 assistant/tool 消息缺失 source（或 toolCallId）
+    if (pkgCallsLlmStream) {
+      for (const hit of findLlmMessagesMissingSource(code, mask, lineOf, {
+        hasAssistantNormalizer: pkgNormalizesAssistantSource,
+        hasToolNormalizer: pkgNormalizesToolSource,
+      })) {
+        push('llm-message-missing-source', file, hit.line, {
+          evidence: hit.evidence,
+          detail: `${ruleText('llm-message-missing-source')} ${hit.why}`,
+        })
+      }
+    }
+
+    // 规则 9：消费 llm.stream 的 text-delta/reasoning-delta 错读 .delta 而非 .text
+    if (hasLlmStreamCall(code, mask)) {
+      for (const hit of findWrongLlmStreamChunkFields(code, mask, lineOf)) {
+        push('llm-stream-chunk-field', file, hit.line, {
+          evidence: hit.evidence,
+          detail: `${ruleText('llm-stream-chunk-field')} ${hit.why}`,
+        })
+      }
     }
 
     // 规则 2：Loader 入口导出面（只判入口）
@@ -820,6 +871,186 @@ export function findBrokenWaterfallListeners(code, mask, lineOf) {
       ? '监听器形参收了 `next`，但函数体内没有调用或委托 `next`——流水线会在这一步静默停住，后续监听器与宿主默认行为都不再执行。'
       : '监听器的形参里没有 `next`——waterfall 扩展点的监听器必须接收并调用 `next()`，否则责任链在这里断开。'
     hits.push({ line, event: eventName, evidence, why })
+  }
+  return hits
+}
+
+function hasLlmStreamCall(code, mask) {
+  const re = /(?:\bllm\s*(?:\?\.)?\.\s*stream\s*\(|\.\s*get\s*\(\s*['"]llm['"]\s*\)\s*(?:\?\.)?\.\s*stream\s*\()/g
+  let m
+  while ((m = re.exec(code)) !== null) {
+    if (inCode(mask, m.index)) return true
+  }
+  return false
+}
+
+function hasRoleSourceNormalizer(code, mask, role, sourceKind) {
+  const roleRe = new RegExp(`\\.role\\s*===\\s*['"]${role}['"]`, 'g')
+  const sourceRe = new RegExp(`\\bsource\\s*:\\s*\\{[^{}]*\\bkind\\s*:\\s*['"]${sourceKind}['"]`, 'g')
+  let hasRole = false
+  let m
+  while ((m = roleRe.exec(code)) !== null) {
+    if (inCode(mask, m.index)) { hasRole = true; break }
+  }
+  if (!hasRole) return false
+  while ((m = sourceRe.exec(code)) !== null) {
+    if (inCode(mask, m.index)) return true
+  }
+  return false
+}
+
+function findEnclosingOpenBrace(code, mask, pos) {
+  let braceDepth = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  for (let i = pos - 1; i >= 0; i -= 1) {
+    if (!codeAt(mask, i)) continue
+    const ch = code[i]
+    if (ch === '}') braceDepth += 1
+    else if (ch === ')') parenDepth += 1
+    else if (ch === ']') bracketDepth += 1
+    else if (ch === '{') {
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) return i
+      if (braceDepth > 0) braceDepth -= 1
+    } else if (ch === '(') {
+      if (parenDepth > 0) parenDepth -= 1
+    } else if (ch === '[') {
+      if (bracketDepth > 0) bracketDepth -= 1
+    }
+  }
+  return null
+}
+
+/**
+ * 解析对象字面量 `{ ... }` 顶层属性键（忽略嵌套对象/数组/括号内键）与对象展开标记。
+ * @param {string} code 源码
+ * @param {Uint8Array} mask 掩码
+ * @param {number} openBrace `{` 下标
+ * @param {number} closeBrace `}` 下标
+ * @returns {{ keys: Map<string, string>, hasSpread: boolean }}
+ */
+function inspectTopLevelObjectProps(code, mask, openBrace, closeBrace) {
+  const keys = new Map()
+  let hasSpread = false
+  let braceDepth = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  let segStart = openBrace + 1
+
+  const flushSegment = (segEnd) => {
+    // 跳过段首空白
+    let s = segStart
+    while (s < segEnd && /\s/.test(code[s])) s += 1
+    if (s >= segEnd) return
+    if (codeAt(mask, s) && code.slice(s, s + 3) === '...') {
+      hasSpread = true
+      return
+    }
+    const seg = code.slice(s, segEnd)
+    const m = seg.match(/^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]*)$/)
+    if (m && codeAt(mask, s)) {
+      keys.set(m[1], m[2].trim())
+    }
+  }
+
+  for (let i = openBrace + 1; i < closeBrace; i += 1) {
+    if (!codeAt(mask, i)) continue
+    const ch = code[i]
+    if (ch === '{') braceDepth += 1
+    else if (ch === '}') braceDepth -= 1
+    else if (ch === '(') parenDepth += 1
+    else if (ch === ')') parenDepth -= 1
+    else if (ch === '[') bracketDepth += 1
+    else if (ch === ']') bracketDepth -= 1
+    else if (ch === ',' && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      flushSegment(i)
+      segStart = i + 1
+    }
+  }
+  flushSegment(closeBrace)
+  return { keys, hasSpread }
+}
+
+/**
+ * 找发往 DSH llm.stream 的 assistant/tool 消息对象字面量缺失 `source`（或 `toolCallId`）的契约违规。
+ * @param {string} code 文本
+ * @param {Uint8Array} mask 掩码
+ * @param {(idx: number) => number} lineOf 行号定位
+ * @param {{ hasAssistantNormalizer?: boolean, hasToolNormalizer?: boolean }} [opts] 包级规范化豁免
+ * @returns {Array<{ line: number, evidence: string, why: string }>}
+ */
+export function findLlmMessagesMissingSource(code, mask, lineOf, opts = {}) {
+  const hits = []
+  const seenObjects = new Set()
+  const roleRe = /(?:^|[{,\s])role\s*:/g
+  let m
+  while ((m = roleRe.exec(code)) !== null) {
+    const keyIdx = m.index + m[0].indexOf('role')
+    if (!inCode(mask, keyIdx)) continue
+    const openBrace = findEnclosingOpenBrace(code, mask, keyIdx)
+    if (openBrace === null || seenObjects.has(openBrace)) continue
+    seenObjects.add(openBrace)
+    const closeBrace = matchingBrace(code, mask, openBrace)
+    if (closeBrace === null) continue
+
+    const { keys, hasSpread } = inspectTopLevelObjectProps(code, mask, openBrace, closeBrace)
+    if (hasSpread) continue
+    if (!keys.has('role') || !keys.has('content')) continue
+
+    const roleExpr = keys.get('role') || ''
+    const mentionsAssistant = /['"]assistant['"]/.test(roleExpr)
+    const mentionsTool = /['"]tool['"]/.test(roleExpr)
+    if (!mentionsAssistant && !mentionsTool) continue
+
+    const line = lineOf(keyIdx)
+    const evidence = code.split('\n')[line - 1]?.trim() || 'role: ...'
+
+    if (mentionsAssistant && !keys.has('source') && !opts.hasAssistantNormalizer) {
+      hits.push({
+        line,
+        evidence,
+        why: '构造了 `role: \'assistant\'` 的消息对象（含 `content`）但未提供 `source: { kind: \'model\', provider, model }`；DSH `LlmRuntime.forAdapter` 会直接读取 `message.source.replayState` 并抛出 `TypeError`。',
+      })
+    } else if (mentionsTool && (!keys.has('source') || !keys.has('toolCallId')) && !opts.hasToolNormalizer) {
+      const missing = [!keys.has('source') ? '`source`' : null, !keys.has('toolCallId') ? '`toolCallId`' : null].filter(Boolean).join(' 与 ')
+      hits.push({
+        line,
+        evidence,
+        why: `构造了 \`role: 'tool'\` 的消息对象（含 \`content\`）但缺少 ${missing}；DSH \`dsh-llm\` 适配器序列化工具结果消息时依赖该字段。`,
+      })
+    }
+  }
+  return hits
+}
+
+/**
+ * 找消费 DSH llm.stream 时把 `text-delta` / `reasoning-delta` 的 `.text` 错写成 `.delta` 的静默丢字错误。
+ * @param {string} code 文本
+ * @param {Uint8Array} mask 掩码
+ * @param {(idx: number) => number} lineOf 行号定位
+ * @returns {Array<{ line: number, evidence: string, why: string }>}
+ */
+export function findWrongLlmStreamChunkFields(code, mask, lineOf) {
+  const hits = []
+  const re = /\b([A-Za-z_$][\w$]*)\s*(?:\?\.)?\.\s*type\s*===\s*['"](text-delta|reasoning-delta)['"]/g
+  let m
+  while ((m = re.exec(code)) !== null) {
+    if (!inCode(mask, m.index)) continue
+    const varName = m[1]
+    const chunkType = m[2]
+    const line = lineOf(m.index)
+    // 取当前行及紧随其后的最多 4 行（同一 if 块内），检查是否读了 <varName>.delta 且未读 <varName>.text
+    const lines = code.split('\n')
+    const windowText = lines.slice(line - 1, Math.min(lines.length, line + 4)).join('\n')
+    const deltaRe = new RegExp(`\\b${varName}\\s*(?:\\?\\.)?\\.\\s*delta\\b`)
+    const textRe = new RegExp(`\\b${varName}\\s*(?:\\?\\.)?\\.\\s*text\\b`)
+    if (deltaRe.test(windowText) && !textRe.test(windowText)) {
+      hits.push({
+        line,
+        evidence: lines[line - 1]?.trim() || m[0],
+        why: `消费 \`${chunkType}\` 分支读取了 \`${varName}.delta\`，但 DSH \`StreamChunk\` 的实际字段是 \`${varName}.text\`——这会导致流式输出静默为空。`,
+      })
+    }
   }
   return hits
 }

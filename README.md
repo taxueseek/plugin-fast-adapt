@@ -4,9 +4,9 @@
 
 **Keep your DeepSeek Harness plugins working across every host upgrade.**
 
-When DSH updates, plugins often break silently due to SDK shifts, leftover cache files, or outdated configs. `plugin-fast-adapt` checks your environment, scans your plugin code directly against official upgrade guides, verifies fixes with millisecond in-memory tests, and scaffolds new plugins from scratch — with **zero external dependencies** and **346 built-in checks**.
+When DSH updates, plugins often break silently due to SDK shifts, leftover cache files, or outdated configs. `plugin-fast-adapt` checks your environment, scans your plugin code directly against official upgrade guides, verifies fixes with millisecond in-memory tests, and scaffolds new plugins from scratch — with **zero external dependencies** and **348 built-in checks**.
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#dependencies) [![Self-test](https://img.shields.io/badge/self--test-346%20passing-brightgreen.svg)](#dependencies)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#dependencies) [![Self-test](https://img.shields.io/badge/self--test-348%20passing-brightgreen.svg)](#dependencies)
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) · Latest field-verified: **DSH `0.2.3-alpha.3`** (alpha channel; 20 official guide versions through `0.2.3-alpha.2`) · [Safety posture](#safety-posture)
 
@@ -74,7 +74,7 @@ Plugin my-plugin@1.2.0 × Host 0.2.3-alpha.3 (window 0.2.1-rc.1 → 0.2.3-alpha.
 | Silent post-upgrade failures | Manual log & overlay hunting | `doctor` proves `ghostHost` (running old process), `falseGreen` (broken `tsconfig` paths), and stale overlays (`env-heal` moves to `.trash/`) |
 | Multi-plugin / Web + APP governance | Inspect plugins one by one | `fleet` sweeps Web, Desktop (`app.asar`), active processes & workspace in one lifecycle matrix, with `--apply-compat` & `--pr-ready` |
 | Authoring a new plugin | Copy boilerplate & guess naming rules | `new` scaffolds 5 runnable forms (`tool` / `hook` / `service` / `config` / `llm-adapter`) with real base-class load checks & `write-gate` |
-| Portability & trust | Heavy toolchain, hidden writes | **0 external dependencies** (Node 20.11+ built-ins + `git`/`npm`), macOS / Linux / Windows / Termux / containers, **346 offline assertions** |
+| Portability & trust | Heavy toolchain, hidden writes | **0 external dependencies** (Node 20.11+ built-ins + `git`/`npm`), macOS / Linux / Windows / Termux / containers, **348 offline assertions** |
 
 ## Four lanes
 
@@ -242,7 +242,7 @@ No TypeScript, no AST library, no HTTP client. Runs on Node 20.11+ (`import.meta
 Self-test:
 
 ```sh
-npm test   # node scripts/self-test.mjs, 346 assertions
+npm test   # node scripts/self-test.mjs, 348 assertions
 ```
 
 Contributors should enable the pre-commit gate (one time): `git config core.hooksPath .githooks` — every commit runs the self-test, so a forgotten downstream sync is caught at commit time. After adding or removing test cases run `npm run docs:sync`, which writes the assertion count back into SKILL.md and the three READMEs (the only place that number is written).
@@ -268,7 +268,7 @@ To gate your own plugin's repository at commit time (smoke/typecheck as hard gat
 | `scripts/code-scan.mjs` | Scan plugin code against official change anchors |
 | `scripts/quick-smoke.mjs` | Post-fix smoke verification (in-memory Cordis mock, discloses fallbacks) |
 | `scripts/plugin-audit.mjs` | Four-dimension performance & architecture audit, optional `--guide` cross-check; `--peer-patch` prints verified peer patches |
-| `scripts/standards-scan.mjs` | Upstream standing-rule detection (7 mechanically-decidable rules with defensive-patterns provenance); `--rules` prints the table |
+| `scripts/standards-scan.mjs` | Upstream standing-rule detection (9 mechanically-decidable rules with defensive-patterns provenance); `--rules` prints the table |
 | `scripts/codemod.mjs` | Deterministic code/package-surface autofix (Loader entry exports, peer deps, top-level await); dry-run by default, `--apply` writes with a backup |
 | `scripts/types-diff.mjs` | Host .d.ts and export-surface diff; synthesises virtual guides keyed by baseline version |
 | `scripts/fix-peer-deps.mjs` | Batch-move host core packages from dependencies into peerDependencies (`--installed` filters out core libs and non-plugin transitive deps); dry-run by default, `--apply` writes with a backup |

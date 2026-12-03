@@ -537,6 +537,161 @@ test('规则 waterfall-missing-next：只认裸 next(，`.next(` 与 `?.next(` �
   )
 })
 
+test('llm-message-missing-source：DSH llm.stream 的 assistant/tool 消息缺 source 必命中，已规范化或 UI 对象不误报', () => {
+  // 正例 1：多文件拆分的 argo#63 真实形态（workbench.js 拼三元 assistant 历史，workbench-search.js 调 llm.stream 且未补 source）
+  const argoBug = scan([
+    {
+      file: 'dsh/workbench-search.js',
+      source: [
+        'export async function streamLlmAnswer(ctx, { messages }) {',
+        '  const llm = ctx.get("llm")',
+        '  return llm.stream({ provider: "deepseek", model: "deepseek-chat", messages })',
+        '}',
+      ].join('\n'),
+    },
+    {
+      file: 'dsh/workbench.js',
+      source: [
+        'const messages = history.map(item => ({',
+        "  role: item.role === 'assistant' ? 'assistant' : 'user',",
+        "  content: [{ type: 'text', text: String(item.text || '') }],",
+        '}))',
+      ].join('\n'),
+    },
+  ])
+  const hitsBug = argoBug.findings.filter((f) => f.rule === 'llm-message-missing-source')
+  assert.strictEqual(hitsBug.length, 1, '缺 source 的三元 assistant 历史消息必须命中（issue #63 形态）')
+  assert.strictEqual(hitsBug[0].file, 'dsh/workbench.js')
+
+  // 正例 2：同文件 tool 消息缺 toolCallId / source
+  const toolBug = scan([
+    {
+      file: 'src/index.ts',
+      source: [
+        'export async function run(ctx) {',
+        '  const llm = ctx.get("llm")',
+        '  return llm.stream({ provider: "p", model: "m", messages: [{ role: "tool", content: [{ type: "text", text: "ok" }] }] })',
+        '}',
+      ].join('\n'),
+    },
+  ])
+  assert.strictEqual(
+    toolBug.findings.filter((f) => f.rule === 'llm-message-missing-source').length,
+    1,
+    '缺 toolCallId/source 的 tool 消息必须命中',
+  )
+
+  // 反例 1：显式提供 source 不误报
+  const withSource = scan([
+    {
+      file: 'src/index.ts',
+      source: [
+        'export async function run(ctx) {',
+        '  return ctx.llm.stream({',
+        '    provider: "deepseek", model: "deepseek-chat",',
+        '    messages: [{ role: "assistant", source: { kind: "model", provider: "deepseek", model: "deepseek-chat" }, content: [{ type: "text", text: "hi" }] }],',
+        '  })',
+        '}',
+      ].join('\n'),
+    },
+  ])
+  assert.strictEqual(
+    withSource.findings.filter((f) => f.rule === 'llm-message-missing-source').length,
+    0,
+    '已带 source 的 assistant 消息不误报',
+  )
+
+  // 反例 2：包内 llm.stream 入口已做统一 source 规范化（argo 修复后形态）不误报
+  const normalizedPkg = scan([
+    {
+      file: 'dsh/workbench-search.js',
+      source: [
+        'function normalize(messages, sel) {',
+        '  return messages.map(m => m.role === "assistant" ? { ...m, source: { kind: "model", provider: sel.provider, model: sel.model } } : m)',
+        '}',
+        'export function streamLlmAnswer(ctx, opts) {',
+        '  return ctx.get("llm").stream({ ...opts, messages: normalize(opts.messages, opts) })',
+        '}',
+      ].join('\n'),
+    },
+    {
+      file: 'dsh/workbench.js',
+      source: [
+        'const messages = history.map(item => ({',
+        "  role: item.role === 'assistant' ? 'assistant' : 'user',",
+        "  content: [{ type: 'text', text: String(item.text || '') }],",
+        '}))',
+      ].join('\n'),
+    },
+  ])
+  assert.strictEqual(
+    normalizedPkg.findings.filter((f) => f.rule === 'llm-message-missing-source').length,
+    0,
+    '包内已在 llm.stream 入口为 assistant 统一补齐 ModelMessageSource 时不误报',
+  )
+
+  // 反例 3：前端 UI 状态对象（无 content 字段）与不调用 llm.stream 的日志插件不误报
+  const uiAndLog = scan([
+    {
+      file: 'src/client.js',
+      source: 'setTurns([{ role: "assistant", text: "" }])',
+    },
+    {
+      file: 'src/transcript.ts',
+      source: 'const x = { role: "assistant", content: [{ type: "text", text: "log" }] }',
+    },
+  ])
+  assert.strictEqual(
+    uiAndLog.findings.filter((f) => f.rule === 'llm-message-missing-source').length,
+    0,
+    '不调用 llm.stream 的插件和 UI 状态对象不误报',
+  )
+})
+
+test('llm-stream-chunk-field：消费 llm.stream 的 text-delta 错读 .delta 必命中，读 .text 不误报', () => {
+  // 正例：dsh-harness-spawn 真实形态（chunk.type === 'text-delta' 却读 chunk.delta）
+  const badDelta = scan([
+    {
+      file: 'src/spawn.ts',
+      source: [
+        'export async function run(llm) {',
+        '  let text = ""',
+        '  for await (const chunk of llm.stream({ provider: "p", model: "m", messages: [] })) {',
+        "    if (chunk.type === 'text-delta' && typeof chunk.delta === 'string') text += chunk.delta",
+        '  }',
+        '  return text',
+        '}',
+      ].join('\n'),
+    },
+  ])
+  assert.strictEqual(
+    badDelta.findings.filter((f) => f.rule === 'llm-stream-chunk-field').length,
+    1,
+    'text-delta 分支错读 chunk.delta 必须命中',
+  )
+
+  // 反例：正确读 chunk.text 不误报
+  const goodText = scan([
+    {
+      file: 'src/ok.ts',
+      source: [
+        'export async function run(llm) {',
+        '  let text = ""',
+        '  for await (const chunk of llm.stream({ provider: "p", model: "m", messages: [] })) {',
+        "    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text",
+        '  }',
+        '  return text',
+        '}',
+      ].join('\n'),
+    },
+  ])
+  assert.strictEqual(
+    goodText.findings.filter((f) => f.rule === 'llm-stream-chunk-field').length,
+    0,
+    'text-delta 分支正确读 chunk.text 不误报',
+  )
+})
+
 test('SKILL.md 规则枚举与 lib/standards.mjs 规则表双向一致（防文档计数漂移）', () => {
   const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
   const skillMd = fs.readFileSync(path.join(toolRoot, 'SKILL.md'), 'utf8')
