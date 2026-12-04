@@ -39,7 +39,7 @@ function dshDir() {
 // 既有十个调用方（及自检）继续从 env-doctor.mjs 取，零改动；lib/ 内部
 // 不再反向依赖 CLI 入口。readPackageJson / candidateGlobalRoots 也被本文件
 // 后半段的覆盖层、共享农场等检查复用，一并从这里取。
-import { findGlobalDsh, readPackageJson, candidateGlobalRoots } from './lib/host-discovery.mjs'
+import { findGlobalDsh, resolveDshCliVersion, readPackageJson, candidateGlobalRoots } from './lib/host-discovery.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { RETIRED_PACKAGES } from './lib/upstream-packages.mjs'
 import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
@@ -699,16 +699,7 @@ export function probeEnvironment(targetDir = process.cwd(), opts = {}) {
   const globalDsh = findGlobalDsh()
   let cliVersion = null
   if (globalDsh?.source === 'node_modules') {
-    try {
-      const out = execFileSync('dsh', ['--version'], {
-        encoding: 'utf8',
-        shell: SPAWN_SHELL,
-        timeout: 1500,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim()
-      const m = out.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/)
-      if (m) cliVersion = m[1]
-    } catch {}
+    cliVersion = resolveDshCliVersion({ timeout: 1500 })
   }
   const prefixSplit = checkPrefixSplit(globalDsh, cliVersion)
   if (prefixSplit && globalDsh) {

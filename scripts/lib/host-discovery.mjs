@@ -82,6 +82,44 @@ function findLocalDshInAncestors(startDir) {
   return null
 }
 
+// 通过 PATH 解析 dsh 可执行文件软链并直读宿主 package.json 版本（~0.2ms），
+// 仅在非软链包装脚本或 Windows .cmd 等无法直读时回退 execFileSync('dsh', ['--version'])（~900ms）。
+export function resolveDshCliVersion({ timeout = 1500 } = {}) {
+  const pathEnv = process.env.PATH || ''
+  const sep = process.platform === 'win32' ? ';' : ':'
+  const names = process.platform === 'win32' ? ['dsh.cmd', 'dsh.exe', 'dsh'] : ['dsh']
+  for (const dir of pathEnv.split(sep)) {
+    if (!dir) continue
+    for (const name of names) {
+      const cand = path.join(dir, name)
+      try {
+        if (!fs.existsSync(cand)) continue
+        const real = fs.realpathSync(cand)
+        let cur = path.dirname(real)
+        for (let i = 0; i < 3; i++) {
+          const pkg = readPackageJson(cur)
+          if (pkg?.name === '@deepseek-ai/dsh' && pkg?.version) return pkg.version
+          const parent = path.dirname(cur)
+          if (parent === cur) break
+          cur = parent
+        }
+        break
+      } catch {}
+    }
+  }
+  try {
+    const out = execFileSync('dsh', ['--version'], {
+      encoding: 'utf8',
+      shell: SPAWN_SHELL,
+      timeout,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    const m = out.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/)
+    if (m) return m[1]
+  } catch {}
+  return null
+}
+
 // 导出供 code-scan 的宿主实测核查复用：guide 是二手语义，
 // 目标宿主的 node_modules 是一手事实——包到底还在不在，stat 一次就知道。
 // 支持环境变量注入 (DSH_HOST_PATH/DSH_LOCATION) 与从工作区向上回溯本地宿主。
@@ -105,11 +143,8 @@ export function findGlobalDsh(startDir = null) {
     }
   }
 
-  // 4. PATH 中的 CLI 兜底
-  try {
-    const out = execFileSync('dsh', ['--version'], { encoding: 'utf8', shell: SPAWN_SHELL }).trim()
-    const m = out.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/)
-    if (m) return { version: m[1], location: null, source: 'dsh --version' }
-  } catch {}
+  // 4. PATH 中的 CLI 兜底（优先软链直读 package.json，失败再 spawn dsh --version）
+  const cliVer = resolveDshCliVersion()
+  if (cliVer) return { version: cliVer, location: null, source: 'dsh --version' }
   return null
 }
