@@ -109,7 +109,7 @@ node scripts/plugin-audit.mjs <插件目录> --compact
 
 ## 哪些已经自动化，哪些仍要人看
 
-常设规则那层不再全靠人工。`node scripts/standards-scan.mjs <插件目录>` 做掉了照原文读必然得出同一结论的七条，每条都带 `defensive-patterns` 的原文出处（`--rules` 出完整规则表），确定性项可由 `node scripts/codemod.mjs <插件目录> --apply` 自动重构修补：
+常设规则那层不再全靠人工。`node scripts/standards-scan.mjs <插件目录>` 做掉了照原文读必然得出同一结论的全部机械可判项（条数与 id 以 `scripts/lib/standards.mjs` 为准，当前含下方两行 `llm.stream` 契约），每条都带 `defensive-patterns` 的原文出处（`--rules` 出完整规则表），确定性项可由 `node scripts/codemod.mjs <插件目录> --apply` 自动重构修补：
 
 | 规则 | 机械判据 | 没查什么 |
 | --- | --- | --- |
@@ -120,6 +120,8 @@ node scripts/plugin-audit.mjs <插件目录> --compact
 | `lifecycle-unpaired-resource` | 代码区使用了原生 `setInterval` 或 `process.on`，但全模块未见配对的 `clearInterval`/`off` 或 `dispose` 清理 | `ctx.on` 业务事件分发的精细清理时机；注册与注销跨文件（a.ts 注册、b.ts dispose）看不到 |
 | `vendor-rescope-unscoped` | `from`/动态 `import()`/`declare module` 的包名命中未 rescope 的裸名清单，或 package.json 依赖键命中同名 | 别名与子路径（`cordis/xxx`）形式；vendored 副本目录里的引用 |
 | `waterfall-missing-next` | 只看 `<ctx>.on("<waterfall 事件>", <函数字面量>)`，取该监听器函数体的配对花括号区间（不是字符窗口），区间内无 `next(` 才报 | 第二个实参是具名引用或调用表达式时不判；`next(` 是否真被 `return` 出去、以及 `Promise.all` 里的顺序语义不判 |
+| `llm-message-missing-source` | 加载图里有 `llm.stream(`，且代码区对象字面量同时有顶层 `content:` 与 `role:`（值为 `assistant` 或 `tool`），却没有 `source:` | 已有 `source:`、对象含 `...` 展开、同包在 `llm.stream` 入口按 `role === 'assistant'` 统一补 `source: { kind: 'model' }`、纯 UI 气泡、非 LLM 插件 |
+| `llm-stream-chunk-field` | 同一模块里有 `llm.stream(`，且 `type === 'text-delta'` 或 `'reasoning-delta'` 的分支紧接着读了 `.delta`、没有读 `.text` | 不在 `llm.stream` 模块内的前端自定义 SSE（如 `payload.delta`） |
 
 **故意没进自动扫描的**：`dispose 必须达到完全停稳`、`在分发器中隔离回调异常`、`slot 注册物是稳定的 function component`、`Store 用法窄而明确`、`Projection 是唯一的读取与计算路径`。这些要判断意图与边界，静态文本判不出可信结论；报错了只会消耗使用者对整个工具的信任。它们留在本车道的表里人工核对。
 

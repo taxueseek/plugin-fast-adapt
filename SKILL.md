@@ -25,7 +25,7 @@ DSH 插件升级适配与防御性审核的主入口。四条车道各管一件�
 | 仓库 `docs/defensive-patterns/` | **任何时候都成立**的硬要求（不随版本变） | 五篇：package-surface / general / client-components / conversation-and-session / remote-and-api | 机械可判的 9 条 `standards-scan`（规则 id：top-level-await、loader-entry-shape、shared-state-no-owner、cross-package-relative-import、lifecycle-unpaired-resource、vendor-rescope-unscoped、waterfall-missing-next、llm-message-missing-source、llm-stream-chunk-field），其余人工 |
 | 仓库 `docs/persistence-changes/` | 落盘格式变了什么、**旧数据还能不能读** | 每份一条变更 | 暂为人工（缺真实故障样本） |
 
-常设规则那层已经不再全靠人工：`scripts/lib/standards.mjs` 里那张表把**照原文读必然得出同一结论**的七条做成了机器检出（模块顶层 await、入口导出面、共享状态无所有者、跨包相对 import、外部生命周期资源未配对注销、裸引用未收归 `@deepseek-ai/` 作用域、waterfall 监听器未透传 `next`），每条都带 `defensive-patterns` 的原文出处，规则 id 以来源表那行为准并与规则表双向对账（自检兜着）；需要意图判断的（dispose 是否真等停稳、回调异常是否隔离、slot 注册物是否稳定）**故意不进**自动扫描，留在 review 车道人工核对——把裁量题伪装成判定题比不判更坏。确定性违规可由 `codemod.mjs` 一键修复。
+常设规则那层已经不再全靠人工：`scripts/lib/standards.mjs` 里那张表把**照原文读必然得出同一结论**的条目做成了机器检出（规则 id 见上方来源表，含 `llm.stream` 的 MessageSource 与 StreamChunk 字段），每条都带 `defensive-patterns` 的原文出处，规则 id 以来源表那行为准并与规则表双向对账（自检兜着）；需要意图判断的（dispose 是否真等停稳、回调异常是否隔离、slot 注册物是否稳定）**故意不进**自动扫描，留在 review 车道人工核对——把裁量题伪装成判定题比不判更坏。确定性违规可由 `codemod.mjs` 一键修复。
 
 前两类管「时间轴上的破坏性变更」，后两类管「不随版本变的常设契约」。二者不可互替：一份插件通过了全部升级指南扫描，仍可能违反常设要求；反过来，一条常设要求也不会出现在任何一版的 upgrade-guide 里。**只扫升级指南，等于只查了一半。**
 
