@@ -425,6 +425,35 @@ if (isMainEntry(import.meta.url)) {
     host: { version: report.globalDsh?.version ?? report.desktopApp?.hostVersion ?? null },
     doctor: { nodeRuntime: report.nodeRuntime?.verdict ?? null, ghostHost: report.ghostHost?.verdict ?? null, overlayFindings: report.overlayFindings?.length ?? 0, sharedFarmBroken: report.sharedFarmFindings?.brokenCount ?? 0, falseGreen: report.falseGreen?.count ?? 0, activation: report.activation?.verdict ?? null, desktopMismatch: report.desktopApp?.mismatch ?? null },
   })
-  printJson(argv.includes('--brief') ? summarizeEnvironment(report) : report)
-  process.stderr.write(`\n全局 DSH: ${report.globalDsh?.version || '未检测到'} | Node: ${report.nodeRuntime?.verdict || 'unknown'} | 覆盖层: ${report.overlayFindings.length} | 幽灵宿主: ${report.ghostHost.verdict}\n`)
+  const brief = argv.includes('--brief')
+  printJson(brief ? summarizeEnvironment(report) : report)
+  if (brief) {
+    process.stderr.write(`\n全局 DSH: ${report.globalDsh?.version || '未检测到'} | Node: ${report.nodeRuntime?.verdict || 'unknown'} | 覆盖层: ${report.overlayFindings.length} | 幽灵宿主: ${report.ghostHost.verdict}\n`)
+  } else {
+    const farm = report.sharedFarmFindings
+    const nodeLine = report.nodeRuntime
+      ? `Node.js 运行时: ${report.nodeRuntime.current || '未知'} (${report.nodeRuntime.verdict}` +
+        (report.nodeRuntime.verdict === CHECK_VERDICT.FAIL ? ` — ⚠ ${report.nodeRuntime.reason}` : report.nodeRuntime.required ? `，要求 ${report.nodeRuntime.required}` : '') +
+        ')\n'
+      : ''
+    process.stderr.write(
+      `\n全局 DSH: ${report.globalDsh?.version || '未检测到'} (${report.globalDsh?.source || 'n/a'})\n` +
+      nodeLine +
+      (report.desktopApp
+        ? `桌面 APP 捆绑宿主: ${report.desktopApp.hostVersion || '读取失败'}${report.desktopApp.mismatch ? `（⚠ ${report.desktopApp.mismatch}）` : ''}\n`
+        : '') +
+      `profiles: ${report.profiles.join(', ') || '无'}\n` +
+      `覆盖层问题: ${report.overlayFindings.length} 处` +
+      (farm && farm.brokenCount ? `｜共享农场悬空软链: ${farm.brokenCount} 处（指向宿主 ${farm.hostBackedBroken}）` : '') + '\n' +
+      `运行中宿主进程: ${report.runningProcesses.length} 个\n` +
+      `幽灵宿主判定: ${report.ghostHost.verdict}（${report.ghostHost.reason}）\n` +
+      `tsconfig 假绿: ${report.falseGreen.count} 处` +
+      (report.falseGreen.count ? `（${report.falseGreen.findings.map((f) => f.alias).join('、')}）` : '') + '\n' +
+      (report.activation?.checked
+        ? `目标插件启用就绪: ${report.activation.verdict}${report.activation.pendingRisks?.length ? `（Silent Pending 风险 ${report.activation.pendingRisks.length} 处）` : ''}${report.activation.client ? `｜客户端半: ${report.activation.client.verdict}${report.activation.clientRisks?.length ? `（死链 ${report.activation.clientRisks.length} 处）` : ''}` : ''}\n`
+        : report.activation?.verdict === 'N/A'
+          ? `目标插件启用就绪: N/A（${report.activation.reason}）\n`
+          : '')
+    )
+  }
 }

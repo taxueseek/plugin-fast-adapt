@@ -352,5 +352,11 @@ export function pickExistingEntry(root, pkg, declaredEntry = resolveEntryFile(pk
   return list.find((f) => fs.existsSync(path.join(root, f))) ?? list[0]
 }
 
+export function criticalHighCounts(findings = []) {
+  const hits = (findings || []).filter((f) => ['critical', 'high'].includes(String(f?.severity || '').toLowerCase()))
+  const keys = new Set(hits.map((f) => `${f.file ?? ''}\0${f.line ?? ''}\0${f.symbol ?? f.package ?? ''}`))
+  return { unique: keys.size, entries: hits.length }
+}
+
 export const printJson = (payload) => process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
 export const log = (msg) => process.stderr.write(`${msg}\n`)

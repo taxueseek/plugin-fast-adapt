@@ -200,5 +200,37 @@ if (isMainEntry(import.meta.url)) {
   }
   const report = diagnoseLogs({ logsDir: flags.logs, limit: flags.limit, pattern: flags.pattern, crashDir: flags.crashDir })
   printJson(report)
-  process.stderr.write(`\n日志: ${report.logsDir}（扫 ${report.scanned} 份，崩溃 ${report.crashReports.length} 份）| 结论: ${report.verdict}\n`)
+  process.stderr.write(`\n日志目录: ${report.logsDir}（扫 ${report.scanned} 份）\n结论: ${report.verdict}\n`)
+  for (const run of report.runs) {
+    if (!run.isStartup) continue
+    const when = run.meta?.timestamp || new Date(run.mtimeMs).toISOString()
+    process.stderr.write(`\n[${run.file}] ${when} 宿主 ${run.meta?.dshVersion || '?'} @ ${run.meta?.profile || '?'}\n`)
+    if (run.errorSummary) process.stderr.write(`  ${run.errorSummary}\n`)
+    for (const fp of run.failedPlugins) {
+      process.stderr.write(`  失败插件: ${fp.plugin}${fp.required ? ' (required)' : ''}${fp.package ? ` ← ${fp.package}` : ''}\n`)
+      if (fp.error) process.stderr.write(`    ${fp.error}\n`)
+    }
+    for (const w of run.waitingForServices) process.stderr.write(`  等待服务: ${w.plugin}${w.required ? ' (required)' : ''} → ${w.missing}\n`)
+  }
+  for (const run of report.runs) {
+    if (!run.inactiveEntries?.length) continue
+    process.stderr.write(`\n[${run.file}] 未激活条目 ${run.inactiveEntries.length} 类\n`)
+    for (const e of run.inactiveEntries) {
+      const repeat = e.count > 1 ? ` (×${e.count})` : ''
+      process.stderr.write(`  ${e.id} ← ${e.package}${repeat}\n    ${e.error}\n`)
+    }
+  }
+  process.stderr.write(`\n桌面 APP 崩溃报告: ${report.crashReports.length} 份（${report.crashDir}）\n`)
+  for (const c of report.crashReports) {
+    process.stderr.write(`\n[${c.file}] ${c.time ?? '?'} 来源 ${c.source ?? '?'} 阶段 ${c.phase ?? '?'}（${c.app ?? '?'}）\n`)
+    process.stderr.write(`  ${(c.hostDiagnostic ?? c.errorText).split('\n')[0]}\n`)
+    for (const fp of c.failedPlugins) process.stderr.write(`  失败插件: ${fp.plugin}${fp.package ? ` ← ${fp.package}` : ''}${fp.error ? `：${fp.error}` : ''}\n`)
+    for (const e of c.inactiveEntries) process.stderr.write(`  未激活: ${e.id} ← ${e.package}：${e.error}\n`)
+    if (c.rendererConsole) process.stderr.write(`  渲染进程报错 ${c.rendererConsole.split('\n').length} 行（见 rendererConsole）\n`)
+  }
+  if (report.signalSummary.length) {
+    process.stderr.write('\n信号汇总（按出现次数）:\n')
+    for (const s of report.signalSummary) process.stderr.write(`  ${s.count}× ${s.id}${s.action ? ` —— ${s.action}` : ''}\n`)
+  }
+  process.stderr.write('\n边界: 文本命中不等于定论；动作是「怎么确认/怎么修」的第一步，不替你拍板。\n')
 }

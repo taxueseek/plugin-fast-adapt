@@ -42,6 +42,20 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
   return { logsDir, runsConsidered: runs.length, plugins, host: { verdict: diag.verdict, signalSummary: diag.signalSummary } }
 }
 
+export function printDoctorText(report) {
+  process.stderr.write(`\n交叉核对: ${report.runsConsidered} 次运行 × ${report.logsDir}\n`)
+  process.stderr.write(`宿主日志总判: ${report.host.verdict}\n`)
+  for (const p of report.plugins) {
+    process.stderr.write(`\n${p.plugin}（最近运行 ${p.latestRun.time ?? '?'}）\n`)
+    const ph = p.latestRun.phases
+    process.stderr.write(`  代码侧: ${ph ? `scan=${ph.scan ?? '?'} smoke=${ph.smoke ?? '?'} typecheck=${ph.typecheck ?? '?'}` : '?'}，命中 ${p.latestRun.findings ?? '?'}，体检 ${p.latestRun.auditScore ?? '?'}\n`)
+    process.stderr.write(`  宿主侧: ${p.hostLogHits.length === 0 ? '无失败记录' : p.hostLogHits.map((h) => `${h.log} ${h.what}`).join('；')}\n`)
+    process.stderr.write(`  判定: ${p.verdict}——${p.advice}\n`)
+    for (const h of p.hostLogHits.slice(0, 3)) process.stderr.write(`    ${h.log} [${h.what}] ${h.detail}\n`)
+  }
+  process.stderr.write('\n边界: 交叉核对只对齐两边的文本记录，不替人拍板；宿主日志无记录不等于装载正常（可能没轮到它启动）。\n')
+}
+
 export function formatPrDraft(runData, { baseline = null } = {}) {
   const plugin = `${runData?.plugin?.name || 'unknown'} v${runData?.plugin?.version || '?'}`, host = runData?.host?.version || 'unknown'
   const win = runData?.window ? `${runData.window.local || '?'} → ${runData.window.target || '?'}` : '?'
@@ -141,7 +155,7 @@ if (isMainEntry(import.meta.url)) {
     const report = correlateRuns({ logsDir: logsAt !== -1 && args[logsAt + 1] ? args[logsAt + 1] : DEFAULT_LOGS_DIR, limit: limAt !== -1 ? Number(args[limAt + 1]) || 20 : 20 })
     if (!report.plugins.length) { process.stderr.write(`暂无可核对的全量运行记录（${getLogRoot()}）\n`); process.exit(0) }
     printJson(report)
-    process.stderr.write(`\n交叉核对: ${report.runsConsidered} 次运行 × ${report.logsDir} | 宿主: ${report.host.verdict}\n`)
+    printDoctorText(report)
     process.exit(0)
   }
   usageError(USAGE, null, 1)

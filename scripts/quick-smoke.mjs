@@ -18,6 +18,10 @@ class MockContext {
     this.services = new Map(); this.tools = new Map(); this.events = new Map()
     this.injectedList = []; this.fallbackProps = new Set(); this._injectCache = null
     this.provide('logger', { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} })
+    this.provide('reflect', {
+      provide: (name, value) => { this.services.set(name, value); return () => this.services.delete(name) },
+      get: (name) => this.services.get(name) || null,
+    })
     const regTools = this.tools
     this.provide('tools', {
       register: (d) => { if (d?.name) regTools.set(d.name, d); return () => { if (d?.name) regTools.delete(d.name) } },
@@ -118,15 +122,19 @@ export async function runQuickSmoke(pluginRoot) {
       }
     }
 
-    if (typeof target.apply === 'function') await target.apply(ctx, resolvedConfig)
+    const isClassEntry = typeof target === 'function' && /^class\b/.test(Function.prototype.toString.call(target))
+    const moduleApply = target && typeof target === 'object' && typeof target.apply === 'function' ? target.apply : null
+    if (isClassEntry) new target(ctx)
+    else if (moduleApply) await moduleApply.call(target, ctx, resolvedConfig)
     else if (typeof target === 'function') await target(ctx, resolvedConfig)
     else return { success: false, stage: 'activation', error: `入口模块既未导出 apply 函数，也非函数式插件。导出类型: ${typeof target}`, pkgName: pkg.name, version: pkg.version, entry: entryFile }
 
     const registered = ctx.services.get('tools')?.list() || []
+    const registeredServices = [...ctx.services.keys()].filter((k) => !['logger', 'tools', 'command', 'commands', 'reflect'].includes(k))
     return {
       success: true, durationMs: Date.now() - startTime, pkgName: pkg.name, version: pkg.version, entry: entryFile,
       injectedServices: ctx.injectedList, registeredToolsCount: registered.length,
-      registeredTools: registered.map((t) => t.name).filter(Boolean),
+      registeredTools: registered.map((t) => t.name).filter(Boolean), registeredServices,
       mockFallbacks: [...ctx.fallbackProps].sort(), undeclaredInjectAccess: [],
       caveat: '冒烟通过 ≠ 宿主兼容；真冷启动验证用 plugin-upgrade 的 verify-runtime.mjs',
     }

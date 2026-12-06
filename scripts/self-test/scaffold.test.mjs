@@ -189,6 +189,18 @@ test('write-gate：tool 骨架出生证——硬门禁全过、软指标只进�
   assert.ok(gate.discretion.some((d) => d.item === 'not-installed'), '未挂载 profile 应报事实不判红')
 })
 
+test('write-gate：service 形态类插件冒烟与出生证回归', async () => {
+  const host = resolveHostModules()
+  if (!host) return process.stderr.write('  （跳过：本机未装 DSH 宿主）\n')
+  const result = await scaffoldTo('service-smoke', { coordinate: 'taxueseek/demo-service-smoke', form: 'service', harnessVersion: '0.2.1-rc.3' })
+  const smoke = await runQuickSmoke(result.outDir)
+  assert.strictEqual(smoke.success, true, smoke.error)
+  assert.ok(smoke.registeredServices.includes('taxueseekDemoServiceSmokeIndex'), `应注册服务名，实得 ${JSON.stringify(smoke.registeredServices)}`)
+  const gate = await runWriteGate(result.outDir, { detectEnv: gateEnvWithoutDsh })
+  assert.strictEqual(gate.verdict, 'pass', JSON.stringify(gate.hardGates))
+  assert.strictEqual(gate.hardGates.find((g) => g.gate === 'smoke')?.pass, true, 'service 形态 smoke 硬门禁应通过')
+})
+
 test('write-gate：入口缺失硬门禁拦截', async () => {
   const result = await scaffoldTo('gate-broken', { coordinate: 'taxueseek/gate-broken', form: 'tool', harnessVersion: '0.2.1-rc.3' })
   fs.rmSync(path.join(result.outDir, 'lib', 'index.js'))

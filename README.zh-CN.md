@@ -4,9 +4,9 @@
 
 **宿主一升级，插件就报错？30 秒帮你查清原因并修好。**
 
-`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 348 项自检，支持命令行与 AI Agent Skill 两种用法。
+`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 351 项自检，支持命令行与 AI Agent Skill 两种用法。
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-348项断言-brightgreen.svg)](#依赖与自检)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-351项断言-brightgreen.svg)](#依赖与自检)
 
 [English](README.md) | 简体中文 | [日本語](README.ja.md) · 最新实机验证：**DSH `0.2.3-alpha.3`**（alpha 通道；官方指南覆盖至 `0.2.3-alpha.2`，共 20 个版本）· [安全姿态](#安全姿态)
 
@@ -74,7 +74,7 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 | 升级后隐性故障 | 肉眼翻日志、手删残留包 | `doctor` 自动取证 `ghostHost`（旧进程）与 `falseGreen`（tsconfig 假绿），`env-heal` 安全移入 `.trash/` |
 | 多插件 / 桌面端治理 | 逐个目录手工排查 | `fleet` 一键扫描 Web / Desktop（`app.asar`）/ 活跃进程与工作区，支持 `--apply-compat` 与 `--pr-ready` |
 | 从零写新插件 | 抄模板、猜命名与挂载规则 | `new` 一条命令生成五形态可运行插件，真基类装载校验 + `write-gate` 出「出生证」 |
-| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**348 项自检**离线全绿 |
+| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**351 项自检**离线全绿 |
 
 ## 四条车道
 
@@ -185,7 +185,7 @@ node scripts/env-heal.mjs --apply   # 移动到 ~/.dsh/.trash/<日期>/，不删
 #    未声明 inject 的宿主服务访问会被拦（真 Cordis 同形契约错）
 node scripts/quick-smoke.mjs <插件目录>
 
-# 6. 升级时顺带做四维体检：性能、弹性、上下文预算、生命周期
+# 6. 升级时顺带做五维体检：性能、弹性、上下文预算、生命周期、常设规则
 node scripts/plugin-audit.mjs <插件目录>
 node scripts/plugin-audit.mjs <插件目录> --guide <guide-root> <本机版本> <目标版本>
 node scripts/plugin-audit.mjs <插件目录> --guide <guide-root> <本机版本> <目标版本> --peer-patch  # 打印已验证的 peer 修补
@@ -236,12 +236,12 @@ node scripts/write-gate.mjs <插件目录>   # 出生证：硬门禁自动判，
 自检：
 
 ```sh
-npm test   # node scripts/self-test.mjs，348 项断言
+npm test   # node scripts/self-test.mjs，351 项断言
 ```
 
 开发者建议启用提交前门禁（一次性）：`git config core.hooksPath .githooks`——commit 时自动跑自检，改完真源忘了 sync-skill 在这一刻被拦。加减测试用例后跑 `npm run docs:sync`，把断言数写回 SKILL.md 与三份 README（这个数字只由它写）。
 
-覆盖扫描器不误报（注释和字符串里的同义词不算命中）、不漏报、版本启发式、替换对识别、端到端命中（含官方指南文件＋行号出处锚点）、指南分支快照与覆盖度未知态、入口解析单一真源（exports 优先）、诊断输出瘦身、CLI 帮助与未知参数、接缝查询双源结论（一致已移除/宿主仍在报分歧/无记录如实说）、运行日志×宿主日志交叉核对、--real-smoke 桥接档位（fail→退出码 2、失败指路）、上游盯梢退出码、同步提交命令建议（只 add 同步路径防夹带）、SOP 引用完整性、dist-tags 缓存三态、冒烟验证（含未声明 inject 契约拦截）、四维审计（含 peer 修补）、启用诊断、幽灵宿主四态（stale/ok/unknown/no-running-host）与磁盘时间来源、tsconfig paths 假绿（含 extends 继承、JSONC 注释、通配符前缀、非宿主 alias 降级）、创作脚手架（五形态生成、命名投影语法、冒烟闭环、挂载层可识别、非法输入与非空目录拒绝）、创作体检门（硬门禁拦截、软指标不越权判红、跳过语义、scaffold 衔接）、日志诊断、下游同步漂移检查＋真机零漂移拦截、缓存根注入（自检不写真实用户缓存）、runlog 台账根一次性搬迁（旧 `~/.cache` 根迁 `~/.local/state`）、self-test 体积门禁、扫描性能回归门、事故夹具全量回归（`fixtures/` 与 `references/incident-ledger.md` 双向对账；含 2026-11-09 fleet 场测修出的正则字面量掩码根因）、状态词表单点真源对账（`lib/run-states.mjs` 12 张词表、26 个状态值，门禁按值域扫全 `scripts/**/*.mjs`）、直通记录形状对账（直通记录被 list 显示成「?」、被 doctor 判成「代码侧未核查」）、账本直通基线必须自带结论（防 null 在直通链上自我复制）、typecheck 形态判定（安装副本不含 tsconfig 判 skipped 而非 fail）、文档分层对账（过程报告不进技能面）、词法层关键字后正则判据（`return /…/` 不再吞后续代码）、入口脚本命令行契约门禁（未知开关必报错不干活不抛堆栈）、fleet 构建判定共用入口解析（exports-only 不误报 UNBUILT）。自检本身零网络、零外部依赖，任何机器上都能跑。
+覆盖扫描器不误报（注释和字符串里的同义词不算命中）、不漏报、版本启发式、替换对识别、端到端命中（含官方指南文件＋行号出处锚点）、指南分支快照与覆盖度未知态、入口解析单一真源（exports 优先）、诊断输出瘦身、CLI 帮助与未知参数、接缝查询双源结论（一致已移除/宿主仍在报分歧/无记录如实说）、运行日志×宿主日志交叉核对、--real-smoke 桥接档位（fail→退出码 2、失败指路）、上游盯梢退出码、同步提交命令建议（只 add 同步路径防夹带）、SOP 引用完整性、dist-tags 缓存三态、冒烟验证（含未声明 inject 契约拦截）、五维审计（含 peer 修补）、启用诊断、幽灵宿主四态（stale/ok/unknown/no-running-host）与磁盘时间来源、tsconfig paths 假绿（含 extends 继承、JSONC 注释、通配符前缀、非宿主 alias 降级）、创作脚手架（五形态生成、命名投影语法、冒烟闭环、挂载层可识别、非法输入与非空目录拒绝）、创作体检门（硬门禁拦截、软指标不越权判红、跳过语义、scaffold 衔接）、日志诊断、下游同步漂移检查＋真机零漂移拦截、缓存根注入（自检不写真实用户缓存）、runlog 台账根一次性搬迁（旧 `~/.cache` 根迁 `~/.local/state`）、self-test 体积门禁、扫描性能回归门、事故夹具全量回归（`fixtures/` 与 `references/incident-ledger.md` 双向对账；含 2026-11-09 fleet 场测修出的正则字面量掩码根因）、状态词表单点真源对账（`lib/run-states.mjs` 12 张词表、26 个状态值，门禁按值域扫全 `scripts/**/*.mjs`）、直通记录形状对账（直通记录被 list 显示成「?」、被 doctor 判成「代码侧未核查」）、账本直通基线必须自带结论（防 null 在直通链上自我复制）、typecheck 形态判定（安装副本不含 tsconfig 判 skipped 而非 fail）、文档分层对账（过程报告不进技能面）、词法层关键字后正则判据（`return /…/` 不再吞后续代码）、入口脚本命令行契约门禁（未知开关必报错不干活不抛堆栈）、fleet 构建判定共用入口解析（exports-only 不误报 UNBUILT）。自检本身零网络、零外部依赖，任何机器上都能跑。
 
 给插件自己的仓库加提交时门禁（冒烟/typecheck 硬门＋体检软门），见 [references/ci-snippet.md](references/ci-snippet.md)。
 
@@ -254,14 +254,14 @@ npm test   # node scripts/self-test.mjs，348 项断言
 | `scripts/run-log.mjs` | 运行日志查看（list/show）、交叉核对（doctor：运行日志×宿主启动日志）与脱敏导出（sanitize）；`list` 也列出单独跑的体检/环境探测/巡检记录（带标签，不参与账本直通与 doctor） |
 | `scripts/seams.mjs` | 接缝查询：一个包名/API 符号在官方指南锚点表与本机宿主里的双源结论；无显式指南根时优先默认分支受管快照 |
 | `scripts/scaffold.mjs` | 从零造插件：一条命令生成五形态可运行插件（package.json 不变量＋完整形态入口＋挂载层＋命名投影），生成即验证 |
-| `scripts/write-gate.mjs` | 造完即验：编排冒烟＋启用就绪＋四维体检＋官方指南核查出「出生证」；硬门禁仅三条自动判，软指标只透传不拍板 |
+| `scripts/write-gate.mjs` | 造完即验：编排冒烟＋启用就绪＋五维体检＋官方指南核查出「出生证」；硬门禁仅三条自动判，软指标只透传不拍板 |
 | `scripts/env-doctor.mjs` | 探测本机 DSH 环境（版本、覆盖层、插件、进程、启用就绪度、幽灵宿主、tsconfig 假绿） |
 | `scripts/env-heal.mjs` | 覆盖层旧包自愈（默认 dry-run） |
 | `scripts/guide-sync.mjs` | 定目标版本 + 取官方升级指南（默认分支受管快照 1 小时 TTL，tag 仅离线兜底并标 frozen） |
 | `scripts/release-check.mjs` | 发布前预检：版本一致、tag、npm 发布状态、`npm pack` 内容、自检与工作区；只读，不自动打 tag 或发布 |
 | `scripts/code-scan.mjs` | 扫描插件代码，匹配官方变更锚点 |
 | `scripts/quick-smoke.mjs` | 修完秒验（内存级 Cordis 冒烟，含 Mock 兜底披露） |
-| `scripts/plugin-audit.mjs` | 四维性能架构体检，可叠加官方指南交叉；`--peer-patch` 打印已验证的 peer 修补建议 |
+| `scripts/plugin-audit.mjs` | 五维性能架构体检（含常设规则），可叠加官方指南交叉；`--peer-patch` 打印已验证的 peer 修补建议 |
 | `scripts/standards-scan.mjs` | 上游常设规则检出（9 条机械可判项，带 defensive-patterns 出处）；`--rules` 出规则表 |
 | `scripts/codemod.mjs` | 确定性代码与包面自动修补（Loader 入口导出面、peer 依赖、顶层 await）；默认 dry-run，`--apply` 才落盘并备份 |
 | `scripts/types-diff.mjs` | 宿主 .d.ts 与导出面差分，按基线版本合成虚拟指南落盘 |

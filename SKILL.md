@@ -50,7 +50,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 参考文档：`references/user-guide.md`、`references/legacy-migration-sop.md`、`references/heuristics.md`、`references/incident-ledger.md`、`references/ci-snippet.md`。
 
 ```sh
-npm test              # 348 项断言（零网络、零外部依赖）
+npm test              # 351 项断言（零网络、零外部依赖）
 npm run docs:sync     # 同步断言数到文档
 ```
 

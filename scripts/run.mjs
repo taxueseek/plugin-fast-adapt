@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { printJson, computeWindow, compareVersions } from './lib/scanner.mjs'
+import { printJson, computeWindow, compareVersions, criticalHighCounts } from './lib/scanner.mjs'
 import { probeEnvironment } from './env-doctor.mjs'
 import { auditPlugin } from './plugin-audit.mjs'
 import { runGuideSync } from './guide-sync.mjs'
@@ -163,8 +163,7 @@ if (lastRun && !isCustomRun && hostVersion && pluginPkg?.version) {
   const canFastPass = isHostSame && lastRun.pluginVersion === pluginPkg.version && Boolean(lastRun.toolVersion) && lastRun.toolVersion === currentToolVersion
     && isPluginUnmodifiedSince(pluginDir, lastRun.time) && lastRun.auditScore != null && lastRun.findings != null
   if (canFastPass) {
-    const out = flag('compact') ? process.stderr : process.stdout
-    out.write(`\n[账本直通] 插件 ${pluginName}@${pluginPkg.version} 在宿主 ${hostVersion} 下已于 ${lastRun.time} 验证通过（体检 ${lastRun.auditScore ?? 100}分，无 critical/high；--force 可重跑）。\n\n`)
+    process.stderr.write(`\n[账本直通] 插件 ${pluginName}@${pluginPkg.version} 在宿主 ${hostVersion} 下已于 ${lastRun.time} 验证通过（体检 ${lastRun.auditScore ?? 100}分，无 critical/high；--force 可重跑）。\n\n`)
     if (!flag('no-log')) {
       writeRunLog({
         time: new Date().toISOString(), plugin: { name: pluginName, version: pluginPkg.version, dir: pluginDir },
@@ -175,17 +174,15 @@ if (lastRun && !isCustomRun && hostVersion && pluginPkg?.version) {
         smoke: lastRun.smoke ?? (lastRun.phases?.smoke === SMOKE_STATUS.OK ? true : null), durationMs: Date.now() - startedAt,
       }, { toolDir: TOOL_DIR })
     }
-    if (flag('compact')) {
-      printJson({
-        success: true, plugin: `${pluginName}@${pluginPkg.version}`, host: hostVersion,
-        window: `${lastRun.window?.local ?? hostVersion} → ${lastRun.window?.target ?? hostVersion}`,
-        overallScore: lastRun.auditScore ?? null, priorityCounts: { P0: 0, P1: 0, P2: 0, P3: 0 },
-        smoke: { success: true, skipped: 'fast-pass' }, typecheck: TYPECHECK_STATUS.SKIPPED, blockers: [], verdict: 'PASS', fastPass: true,
-      })
-    }
+    printJson({
+      success: true, plugin: `${pluginName}@${pluginPkg.version}`, host: hostVersion,
+      window: `${lastRun.window?.local ?? hostVersion} → ${lastRun.window?.target ?? hostVersion}`,
+      overallScore: lastRun.auditScore ?? null, priorityCounts: { P0: 0, P1: 0, P2: 0, P3: 0 },
+      smoke: { success: true, skipped: 'fast-pass' }, typecheck: TYPECHECK_STATUS.SKIPPED, blockers: [], verdict: 'PASS', fastPass: true,
+    })
     process.exit(0)
   } else if (!isHostSame) {
-    (flag('compact') ? process.stderr : process.stdout).write(`\n[版本跃迁] 检测到宿主从 ${lastRun.hostVersion} 变更为 ${hostVersion}，启动靶向差分分析...\n`)
+    process.stderr.write(`\n[版本跃迁] 检测到宿主从 ${lastRun.hostVersion} 变更为 ${hostVersion}，启动靶向差分分析...\n`)
   }
 }
 
@@ -259,8 +256,9 @@ if (guideRoot && windowLocal && windowTarget) {
   const s = Date.now()
   try {
     scanResult = scanPluginFromGuideRoot(pluginDir, guideRoot, { localVersion: windowLocal, targetVersion: windowTarget, synthesizedDir: synthesizedGuidesDir(), hostInfo: env.globalDsh ?? null })
-    const sev = Object.fromEntries(scanResult.bySeverity || [])
-    scanResult.criticalOrHigh = (sev.critical || 0) + (sev.high || 0)
+    const counts = criticalHighCounts(scanResult.findings)
+    scanResult.criticalOrHigh = counts.unique
+    scanResult.criticalOrHighEntries = counts.entries
     stages.scan = { status: STAGE_STATUS.OK, durationMs: Date.now() - s, output: scanResult }
   } catch (err) { stages.scan = { status: STAGE_STATUS.ERROR, durationMs: Date.now() - s, error: String(err?.message || err).slice(0, 500) } }
 }
@@ -306,7 +304,7 @@ const report = {
   env: stages.env, version: versionResult?.resolution ?? null, guides: stages.guides?.output?.guides ?? null,
   ...(pluginUpstream ? { pluginUpstream } : {}), typesDiff: stages.typesDiff ?? null,
   scan: scanResult
-    ? { findingCount: scanResult.findingCount, bySeverity: scanResult.bySeverity, criticalOrHigh: scanResult.criticalOrHigh, hostVerification: scanResult.hostVerification, guidesConsidered: scanResult.guidesConsidered, docGapCount: scanResult.docGapCount ?? 0, docGapSymbols: scanResult.docGapSymbols ?? [], coverage, findings: scanResult.findings }
+    ? { findingCount: scanResult.findingCount, bySeverity: scanResult.bySeverity, criticalOrHigh: scanResult.criticalOrHigh, criticalOrHighEntries: scanResult.criticalOrHighEntries, hostVerification: scanResult.hostVerification, guidesConsidered: scanResult.guidesConsidered, docGapCount: scanResult.docGapCount ?? 0, docGapSymbols: scanResult.docGapSymbols ?? [], coverage, findings: scanResult.findings }
     : { findingCount: null, skipped: true, reason: skipReason, coverage, error: Boolean(stages.guides?.error || stages.scan?.error) },
   audit: auditReport ? { scores: auditReport.scores, overallScore: auditReport.overallScore, priorityCounts: auditReport.priorityCounts, findings: auditReport.findings, versionAdvice: auditReport.versionAdvice ?? null, peerPatch: auditReport.peerPatch ?? null, compatPatch: auditReport.compatPatch ?? null } : null,
   smoke: projectSmokeReport(smokeResult, stages.smoke),
@@ -315,6 +313,7 @@ const report = {
 }
 
 const criticalOrHigh = report.scan?.criticalOrHigh ?? 0
+const criticalOrHighEntries = report.scan?.criticalOrHighEntries ?? criticalOrHigh
 const verdictLines = [`插件 ${pluginPkg.name}@${pluginPkg.version} × 宿主 ${hostVersion ?? '未知'}${selectedProfile ? ` [profile:${selectedProfile}]` : ''}（窗口 ${windowLocal} → ${windowTarget}）`]
 if (report.env?.desktopMismatch && !selectedProfile) verdictLines.push(`⚠ ${report.env.desktopMismatch}`)
 if (report.env?.ghostHost?.verdict === GHOST_HOST_VERDICT.STALE) verdictLines.push(`⚠ 幽灵宿主：${report.env.ghostHost.reason}`)
@@ -327,7 +326,7 @@ const emptyCorridor = windowLocal && windowTarget && compareVersions(windowLocal
 if (report.scan?.skipped) verdictLines.push(`⚠ 本轮没有扫描代码（${String(report.scan.reason).slice(0, 160)}）——退出码 0 不代表干净`)
 else if (coverage && !coverage.complete) verdictLines.push(`⚠ 官方指南只覆盖到 ${coverage.coveredUpTo || '无'}，不能当查干净`)
 else if (report.scan?.guidesConsidered === 0 && !emptyCorridor) verdictLines.push('⚠ 本轮指南覆盖 0 条变更，不等于查干净')
-if (criticalOrHigh > 0) verdictLines.push(`⚠ critical/high 命中 ${criticalOrHigh} 处`)
+if (criticalOrHigh > 0) verdictLines.push(`⚠ critical/high 命中 ${criticalOrHigh} 个位置${criticalOrHighEntries > criticalOrHigh ? `（指南级 ${criticalOrHighEntries} 条）` : ''}`)
 else if (report.scan?.findingCount != null) verdictLines.push(`扫描命中 ${report.scan.findingCount} 处（无 critical/high）`)
 if ((report.scan?.docGapCount ?? 0) > 0) verdictLines.push(`⚠ 其中 ${report.scan.docGapCount} 处为包面差分 doc-gap（${(report.scan.docGapSymbols || []).join('、')}）`)
 if (report.audit) verdictLines.push(`体检 ${report.audit.overallScore}/100（性能 ${report.audit.scores.performance}/弹性 ${report.audit.scores.resilience}/预算 ${report.audit.scores.contextBudget}/生命周期 ${report.audit.scores.lifecycle}）`)
@@ -344,10 +343,19 @@ const strictFail = flag('strict') && scanUnknown
 const exitFail = criticalOrHigh > 0 || report.typecheck?.status === TYPECHECK_STATUS.FAIL || report.tests?.status === TYPECHECK_STATUS.FAIL || realSmoke?.status === REAL_SMOKE_STATUS.FAIL || strictFail
 
 if (flag('compact')) {
-  const blockers = [
-    ...(report.scan?.findings || []).filter((f) => ['critical', 'high'].includes(String(f.severity || '').toLowerCase())).map((f) => ({ source: 'scan', severity: f.severity, symbol: f.symbol, file: f.file, message: f.message || f.detail })),
-    ...(report.audit?.findings || []).filter((f) => f.priority === 'P0' || f.priority === 'P1').map((f) => ({ source: 'audit', priority: f.priority, dimension: f.dimension, file: f.file, title: f.title })),
-  ]
+  const scanBlockers = (report.scan?.findings || [])
+    .filter((f) => ['critical', 'high'].includes(String(f.severity || '').toLowerCase()))
+    .map((f) => ({ source: 'scan', severity: f.severity, symbol: f.symbol, file: f.file, line: f.line, message: f.message || f.detail }))
+  const auditBlockers = (report.audit?.findings || [])
+    .filter((f) => f.priority === 'P0' || f.priority === 'P1')
+    .map((f) => ({ source: 'audit', priority: f.priority, dimension: f.dimension, file: f.file, title: f.title }))
+  const seenBlockers = new Set()
+  const blockers = [...scanBlockers, ...auditBlockers].filter((b) => {
+    const key = b.source === 'scan' ? `${b.file ?? ''}\0${b.line ?? ''}\0${b.symbol ?? ''}` : `${b.file ?? ''}\0${b.title ?? ''}`
+    if (seenBlockers.has(key)) return false
+    seenBlockers.add(key)
+    return true
+  })
   printJson({
     success: !exitFail, plugin: `${pluginPkg.name}@${pluginPkg.version}`, host: hostVersion ?? '未知', window: `${windowLocal} → ${windowTarget}`,
     overallScore: report.audit?.overallScore ?? null, priorityCounts: report.audit?.priorityCounts ?? { P0: 0, P1: 0, P2: 0, P3: 0 },

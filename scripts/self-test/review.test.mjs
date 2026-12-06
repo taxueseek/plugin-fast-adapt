@@ -2,14 +2,15 @@
 // 零外部依赖、零网络。
 
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
-import { checkNodeRuntime } from '../env-doctor.mjs'
+import { checkNodeRuntime, probeEnvironment } from '../env-doctor.mjs'
 import { runQuickSmoke } from '../quick-smoke.mjs'
 import { CHECK_VERDICT } from '../lib/run-states.mjs'
+import { criticalHighCounts } from '../lib/scanner.mjs'
 import * as nativePlugin from '../../lib/index.js'
 
 const SCRIPTS = path.resolve(import.meta.dirname, '..')
@@ -164,6 +165,17 @@ test('run --compact：支持子 Agent 紧凑摘要输出', () => {
   assert.ok(parsed.smoke, '应包含冒烟结论')
 })
 
+test('扫描计数：同一文件位置的重复指南命中只计一个位置', () => {
+  const findings = [
+    { severity: 'high', file: 'a.ts', line: 1, symbol: 'ctx.emit' },
+    { severity: 'high', file: 'a.ts', line: 1, symbol: 'ctx.emit' },
+    { severity: 'high', file: 'a.ts', line: 2, symbol: 'ctx.emit' },
+    { severity: 'critical', file: 'b.ts', line: 3, symbol: 'x' },
+    { severity: 'medium', file: 'a.ts', line: 9, symbol: 'y' },
+  ]
+  assert.deepStrictEqual(criticalHighCounts(findings), { unique: 3, entries: 4 })
+})
+
 // --compact 的 stdout 必须是纯 JSON：账本直通/版本跃迁/帮助文本一旦走 stdout，
 // 子 Agent 的 JSON.parse 直接崩，紧凑模式等于废掉。
 test('run --compact：账本直通提示不污染 stdout', () => {
@@ -189,6 +201,34 @@ test('run --compact：账本直通提示不污染 stdout', () => {
   const parsed = JSON.parse(stdout)
   assert.strictEqual(parsed.plugin, 'compact-ledger-plugin@1.0.0')
   assert.ok(parsed.verdict === 'PASS' || parsed.verdict === 'FAIL', '应有 verdict 字段')
+})
+
+test('run 默认模式：账本直通与版本跃迁都不污染 stdout', () => {
+  const dir = tmpPluginDir('default-stdout-plugin')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'default-stdout-plugin', version: '1.0.0', main: 'index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+  const hostVersion = probeEnvironment(dir).globalDsh?.version
+  if (!hostVersion) return process.stderr.write('  （跳过：本机未装 DSH 宿主）\n')
+  const toolVersion = JSON.parse(fs.readFileSync(path.join(SCRIPTS, '..', 'package.json'), 'utf8')).version
+  const runsDir = tmpPluginDir('default-stdout-runs')
+  const record = (host) => ({
+    file: 'synthetic.json', time: new Date(Date.now() + 60_000).toISOString(), kind: 'run',
+    plugin: 'default-stdout-plugin', pluginVersion: '1.0.0', hostVersion: host, toolVersion,
+    phases: { scan: 'ok', smoke: 'ok', typecheck: 'skipped', realSmoke: null },
+    findings: 0, criticalOrHigh: 0, auditScore: 100, smoke: true, typecheck: 'skipped',
+  })
+  const run = (host) => {
+    fs.writeFileSync(path.join(runsDir, 'index.jsonl'), `${JSON.stringify(record(host))}\n`)
+    return spawnSync(process.execPath, [path.join(SCRIPTS, 'run.mjs'), dir, '--offline', '--no-clone', '--no-log'], {
+      encoding: 'utf8', env: { ...process.env, DSH_PFA_RUNS_DIR: runsDir },
+    })
+  }
+  const fast = run(hostVersion)
+  assert.strictEqual(JSON.parse(fast.stdout).fastPass, true, '账本直通应输出纯 JSON')
+  const jump = run('0.0.0')
+  assert.doesNotThrow(() => JSON.parse(jump.stdout), '版本跃迁时 stdout 仍应是纯 JSON')
+  assert.ok(String(jump.stderr).includes('版本跃迁'), '版本跃迁提示应走 stderr')
+  fs.rmSync(runsDir, { recursive: true, force: true })
 })
 
 test('原生 DSH 插件入口：lib/index.js 服务契约成立', () => {
