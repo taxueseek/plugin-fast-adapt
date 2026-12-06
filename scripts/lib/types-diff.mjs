@@ -176,7 +176,7 @@ export function parseTarTextEntries(tarBuf) {
   return files
 }
 
-export function extractSignatureFromTarballBuffer(gzBuf, { fallbackVersion = '0.0.0' } = {}) {
+function extractSinglePkgFromTarball(gzBuf, fallbackVersion = '0.0.0') {
   const files = parseTarTextEntries(zlib.gunzipSync(gzBuf))
   const pkgRaw = files.get('package.json')
   if (!pkgRaw) throw new Error('tarball 缺少 package.json')
@@ -186,20 +186,52 @@ export function extractSignatureFromTarballBuffer(gzBuf, { fallbackVersion = '0.
     if (files.has(cand)) { dtsFile = cand; symbols = extractSymbolsFromDts(files.get(cand)); break }
   }
   const pkgName = pkg.name || '@deepseek-ai/dsh', version = pkg.version || fallbackVersion
-  return { version, packages: { [pkgName]: { package: pkgName, version, subpaths: exportSubpaths(pkg), dtsFile, symbols } }, source: 'npm-tarball', timestamp: Date.now() }
+  return { pkg, entry: { package: pkgName, version, subpaths: exportSubpaths(pkg), dtsFile, symbols } }
 }
 
-export async function fetchVersionSignatureFromNpm(version, { pkgName = '@deepseek-ai/dsh', fetcher = null, save = true } = {}) {
-  const bare = String(version).replace(/^v/, '')
-  const cached = loadCachedSignature(bare)
-  if (cached) return { signature: cached, source: 'cache', savedFile: null }
-  const doFetch = fetcher || ((url, init) => fetch(url, init))
-  const metaRes = await doFetch(`https://registry.npmjs.org/${encodeURIComponent(pkgName).replace('%40', '@')}/${bare}`, { signal: AbortSignal.timeout(15000) })
-  if (!metaRes.ok) throw new Error(`npm registry 返回 ${metaRes.status}（${pkgName}@${bare}）`)
+export function extractSignatureFromTarballBuffer(gzBuf, { fallbackVersion = '0.0.0' } = {}) {
+  const { entry } = extractSinglePkgFromTarball(gzBuf, fallbackVersion)
+  return { version: entry.version, packages: { [entry.package]: entry }, source: 'npm-tarball', timestamp: Date.now() }
+}
+
+async function fetchNpmTarball(doFetch, pkgName, ver) {
+  const metaRes = await doFetch(`https://registry.npmjs.org/${encodeURIComponent(pkgName).replace('%40', '@')}/${ver}`, { signal: AbortSignal.timeout(15000) })
+  if (!metaRes.ok) throw new Error(`npm registry 返回 ${metaRes.status}（${pkgName}@${ver}）`)
   const tarballUrl = (await metaRes.json())?.dist?.tarball
-  if (!tarballUrl) throw new Error(`${pkgName}@${bare} 缺少 dist.tarball`)
+  if (!tarballUrl) throw new Error(`${pkgName}@${ver} 缺少 dist.tarball`)
   const tgzRes = await doFetch(tarballUrl, { signal: AbortSignal.timeout(30000) })
   if (!tgzRes.ok) throw new Error(`下载 tarball 失败 (${tgzRes.status}): ${tarballUrl}`)
-  const signature = extractSignatureFromTarballBuffer(Buffer.from(await tgzRes.arrayBuffer()), { fallbackVersion: bare })
-  return { signature, source: 'npm-tarball', savedFile: save ? saveCachedSignature(bare, signature) : null }
+  return Buffer.from(await tgzRes.arrayBuffer())
+}
+
+export async function fetchVersionSignatureFromNpm(version, { pkgName = '@deepseek-ai/dsh', fetcher = null, save = true, includeSubpackages = true, concurrency = 6, force = false } = {}) {
+  const bare = String(version).replace(/^v/, '')
+  if (!force) {
+    const cached = loadCachedSignature(bare)
+    if (cached) return { signature: cached, source: 'cache', savedFile: null }
+  }
+  const doFetch = fetcher || ((url, init) => fetch(url, init))
+  const rootBuf = await fetchNpmTarball(doFetch, pkgName, bare)
+  const { pkg: rootPkg, entry: rootEntry } = extractSinglePkgFromTarball(rootBuf, bare)
+  const packages = { [rootEntry.package]: rootEntry }
+  const subpackageErrors = []
+  if (includeSubpackages && rootPkg?.dependencies) {
+    const queue = Object.entries(rootPkg.dependencies)
+      .filter(([name, spec]) => name.startsWith('@deepseek-ai/dsh-') && typeof spec === 'string')
+      .map(([name, spec]) => [name, spec.replace(/^[\^~>=<\s]+/, '')])
+      .filter(([, ver]) => /^\d+\.\d+\.\d+/.test(ver))
+    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+      while (queue.length) {
+        const [subName, subVer] = queue.shift()
+        try {
+          const buf = await fetchNpmTarball(doFetch, subName, subVer)
+          const { entry } = extractSinglePkgFromTarball(buf, subVer)
+          packages[entry.package] = entry
+        } catch (err) { subpackageErrors.push({ package: subName, version: subVer, error: err?.message || String(err) }) }
+      }
+    })
+    await Promise.all(workers)
+  }
+  const signature = { version: rootEntry.version, packages, source: 'npm-tarball', timestamp: Date.now() }
+  return { signature, source: 'npm-tarball', savedFile: save ? saveCachedSignature(bare, signature) : null, ...(subpackageErrors.length ? { subpackageErrors } : {}) }
 }

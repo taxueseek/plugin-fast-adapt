@@ -13,7 +13,7 @@ export const DEFAULT_LOGS_DIR = path.join(os.homedir(), '.dsh', 'logs')
 
 const SIGNALS = [
   { id: 'port-in-use', re: /EADDRINUSE/, action: '端口被旧宿主进程占用：lsof -nP -iTCP:<port> -sTCP:LISTEN 找到 PID 后结束它，或换端口重启。' },
-  { id: 'undeclared-inject', re: /without inject/, action: '插件访问了未声明 inject 的宿主服务：在该插件入口补 inject 声明，或改用 ctx.get("<服务>") 弱依赖降级。' },
+  { id: 'undeclared-inject', re: /without inject|service ["']?[^"'\s]+["']? is not injected|without declaring inject/i, action: '插件访问了未声明 inject 的宿主服务：在该插件入口补 inject 声明，或改用 ctx.get("<服务>") 弱依赖降级。' },
   { id: 'inactive-required-service', re: /cannot get required service .* in inactive context/, action: '强注入的服务在宿主里没有提供方：确认宿主版本确实提供该服务，或改弱依赖。' },
   { id: 'package-subpath-not-exported', re: /ERR_PACKAGE_PATH_NOT_EXPORTED/, action: '插件导入了宿主包未在 exports 公开的子路径（如 ./internal）：先核对上游是否已发新版适配，未发则按官方迁移指南替换公开入口并回传 PR。' },
   { id: 'module-not-found', re: /ERR_MODULE_NOT_FOUND/, action: '插件或共享农场找不到目标模块：跑 env-doctor 查 sharedFarmFindings 悬空软链与 overlayFindings，或核对包是否已从宿主移除。' },

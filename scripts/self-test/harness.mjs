@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawn } from 'node:child_process'
 
 export const tests = []
 
@@ -25,18 +26,22 @@ export function trackTmpDir(dir) {
   tmpDirs.push(dir)
 }
 
-export async function runTests() {
-  for (const dir of tmpDirs) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true })
-    } catch {}
-  }
+const FINAL_GUARD_RE = /整套自检没有往用户真实台账写入/
+const SHARD_MARKER = '__SHARD_SUMMARY__'
 
+function cleanupTmpDirs() {
+  for (const dir of tmpDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+  }
+}
+
+async function runSlice(slice, { emitMarker = false } = {}) {
   let passed = 0
   let skipped = 0
   const failures = []
-
-  for (const { name, fn } of tests) {
+  const slowMs = Number(process.env.DSH_PFA_SLOW_MS || 0)
+  for (const { name, fn } of slice) {
+    const t0 = slowMs > 0 ? performance.now() : 0
     try {
       const r = await fn()
       if (r && typeof r.skipped === 'string') {
@@ -45,14 +50,94 @@ export async function runTests() {
         continue
       }
       passed++
-      process.stderr.write(`  ok  ${name}\n`)
+      const dt = slowMs > 0 ? performance.now() - t0 : 0
+      process.stderr.write(`  ok  ${name}${slowMs > 0 && dt >= slowMs ? ` [${dt.toFixed(0)}ms]` : ''}\n`)
     } catch (err) {
       failures.push({ name, err })
       process.stderr.write(`FAIL  ${name}\n      ${err.message}\n`)
     }
   }
+  if (emitMarker) {
+    process.stdout.write(`${SHARD_MARKER}${JSON.stringify({ passed, skipped, failures: failures.map((f) => ({ name: f.name, message: f.err?.message || String(f.err) })) })}\n`)
+  }
+  return { passed, skipped, failures }
+}
 
-  process.stderr.write(`\n${passed} 项通过，${skipped} 项跳过，${failures.length} 项失败\n`)
+function runShardWorker(entryScript, shardIndex, totalShards) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [entryScript, `--shard=${shardIndex}/${totalShards}`], {
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = '', err = ''
+    child.stdout.on('data', (c) => { out += c })
+    child.stderr.on('data', (c) => { err += c })
+    child.on('close', (code) => {
+      const markerLine = out.split('\n').reverse().find((l) => l.startsWith(SHARD_MARKER))
+      let summary = null
+      if (markerLine) {
+        try { summary = JSON.parse(markerLine.slice(SHARD_MARKER.length)) } catch {}
+      }
+      resolve({ shardIndex, code, err, summary })
+    })
+  })
+}
+
+export async function runTests() {
+  cleanupTmpDirs()
+  const shardArg = process.argv.find((a) => a.startsWith('--shard='))
+  if (shardArg) {
+    const [idxStr, totalStr] = shardArg.slice('--shard='.length).split('/')
+    const idx = Number(idxStr), total = Number(totalStr)
+    const slice = tests.filter((t, i) => !FINAL_GUARD_RE.test(t.name) && i % total === idx)
+    const res = await runSlice(slice, { emitMarker: true })
+    cleanupTmpDirs()
+    if (res.failures.length) process.exit(1)
+    return
+  }
+
+  const serial = process.argv.includes('--serial') || process.env.DSH_PFA_TEST_SERIAL === '1'
+  const workerCount = serial ? 1 : Math.min(6, Math.max(2, os.cpus().length))
+  if (workerCount <= 1 || tests.length < 16) {
+    const { passed, skipped, failures } = await runSlice(tests)
+    cleanupTmpDirs()
+    process.stderr.write(`\n${passed} 项通过，${skipped} 项跳过，${failures.length} 项失败\n`)
+    if (failures.length) process.exit(1)
+    process.stderr.write('[PASS] plugin-fast-adapt 自检全部通过\n')
+    return
+  }
+
+  // 主控进程按分片并发拉起独立工作进程（隔离 process.env/缓存根，并行跑完所有子进程用例）
+  const entryScript = process.argv[1]
+  const shardResults = await Promise.all(
+    Array.from({ length: workerCount }, (_, i) => runShardWorker(entryScript, i, workerCount))
+  )
+
+  let passed = 0, skipped = 0
+  const failures = []
+  for (const r of shardResults) {
+    // 仅保留用例结果行，过滤各分片重复的节标题噪音
+    for (const line of r.err.split('\n')) {
+      if (/^\s*(ok  |skip |FAIL  |\s{6})/.test(line)) process.stderr.write(`${line}\n`)
+    }
+    if (r.summary) {
+      passed += r.summary.passed
+      skipped += r.summary.skipped
+      for (const f of r.summary.failures || []) failures.push({ name: f.name, err: new Error(f.message) })
+    } else if (r.code !== 0) {
+      failures.push({ name: `shard-${r.shardIndex}`, err: new Error(`分片异常退出 (${r.code}): ${r.err.slice(-300)}`) })
+    }
+  }
+
+  // 真实台账守卫放在所有并发分片结束后由主控进程执行，确保覆盖整套自检
+  const finalGuards = tests.filter((t) => FINAL_GUARD_RE.test(t.name))
+  const guardRes = await runSlice(finalGuards)
+  passed += guardRes.passed
+  skipped += guardRes.skipped
+  failures.push(...guardRes.failures)
+
+  cleanupTmpDirs()
+  process.stderr.write(`\n${passed} 项通过，${skipped} 项跳过，${failures.length} 项失败（${workerCount} 路并行）\n`)
   if (failures.length) process.exit(1)
   process.stderr.write('[PASS] plugin-fast-adapt 自检全部通过\n')
 }

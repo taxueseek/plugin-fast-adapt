@@ -20,7 +20,7 @@ export { resolveEntryFile, pickExistingEntry, findGlobalDsh, candidateGlobalRoot
 const HOME = os.homedir()
 const dshDir = () => process.env.DSH_PFA_DSH_HOME || path.join(HOME, '.dsh')
 const DSH_SUITE_PACKAGES = new Set(['dsh-tools', 'dsh-invariants', 'dsh-session', 'dsh-client-ui-primitives', 'dsh-user-questions', 'dsh-schedule', 'dsh-attachments', 'dsh-subagent-claude-code', 'dsh-subagent-codex', 'dsh-experimental-code-runtime-python'])
-const SERVICE_SIGNATURES = [{ name: 'sessionQuery', pattern: /dsh-session-query/ }, { name: 'llm', pattern: /dsh-llm/ }, { name: 'tools', pattern: /dsh-tool|\btools\b/ }, { name: 'webServer', pattern: /web|server/ }]
+const SERVICE_SIGNATURES = [{ name: 'sessionQuery', pattern: /dsh-session-query/ }, { name: 'sessions', pattern: /dsh-session-store|\bsessions\b/ }, { name: 'llm', pattern: /dsh-llm/ }, { name: 'tools', pattern: /dsh-tool|\btools\b/ }, { name: 'webServer', pattern: /web|server/ }]
 const TSCONFIG_SKIP = new Set(['node_modules', 'dist', 'lib', 'coverage', '.git', '.trash', 'tmp'])
 
 let globalPkgCache = null
@@ -343,22 +343,39 @@ export function checkNodeRuntime(globalDsh, currentVersion = process.version, ca
 }
 
 let psCache = { at: 0, list: null }
+function parsePsLines(text, skipRe) {
+  const running = []
+  for (const line of String(text || '').split('\n')) {
+    if (/\bdsh\b/.test(line) && /web|desktop|serve/.test(line) && !skipRe.test(line)) {
+      const [pid, elapsed, ...rest] = line.trim().split(/\s+/)
+      running.push({ pid, elapsed, command: rest.join(' ') })
+    }
+  }
+  return running
+}
 function readRunningDshProcesses() {
   if (psCache.list && Date.now() - psCache.at < 1500) return psCache.list
-  const running = []
+  let running = []
   try {
-    for (const line of execFileSync('ps', ['-eo', 'pid,etime,command'], { encoding: 'utf8' }).split('\n')) {
-      if (/\bdsh\b/.test(line) && /web|desktop|serve/.test(line) && !/ps -eo/.test(line)) {
-        const [pid, elapsed, ...rest] = line.trim().split(/\s+/)
-        running.push({ pid, elapsed, command: rest.join(' ') })
+    const pids = []
+    for (const line of execFileSync('pgrep', ['-fl', 'dsh'], { encoding: 'utf8' }).split('\n')) {
+      if (/\bdsh\b/.test(line) && /web|desktop|serve/.test(line) && !/pgrep/.test(line)) {
+        const pid = line.trim().split(/\s+/)[0]
+        if (/^\d+$/.test(pid)) pids.push(pid)
       }
     }
-  } catch {}
+    if (pids.length) running = parsePsLines(execFileSync('ps', ['-p', pids.join(','), '-o', 'pid=,etime=,command='], { encoding: 'utf8' }), /ps -p/)
+  } catch (err) {
+    // pgrep 退出码 1 表示无匹配进程；仅当 pgrep 不存在时回退 ps -eo
+    if (err?.code === 'ENOENT') {
+      try { running = parsePsLines(execFileSync('ps', ['-eo', 'pid,etime,command'], { encoding: 'utf8' }), /ps -eo/) } catch {}
+    }
+  }
   psCache = { at: Date.now(), list: running }
   return running
 }
 
-export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = false, skipActivation = false } = {}) {
+export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = false, skipActivation = false, skipProcesses = false } = {}) {
   const globalDsh = findGlobalDsh()
   const cliVersion = globalDsh?.source === 'node_modules' ? resolveDshCliVersion({ timeout: 1500 }) : null
   const prefixSplit = checkPrefixSplit(globalDsh, cliVersion)
@@ -372,7 +389,7 @@ export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = fal
   const overlayFindings = profiles.flatMap((p) => scanOverlay(p, globalDsh?.version))
   const installedPlugins = listInstalledPlugins()
   const sharedFarmFindings = scanSharedFarm({})
-  const runningProcesses = readRunningDshProcesses()
+  const runningProcesses = skipProcesses ? [] : readRunningDshProcesses()
 
   const pluginPkg = readPackageJson(targetDir)
   const peerWindows = Object.entries(pluginPkg?.peerDependencies || {}).filter(([n]) => isDshPackage(n)).map(([name, range]) => ({ package: name, range, floor: peerFloor(range) }))

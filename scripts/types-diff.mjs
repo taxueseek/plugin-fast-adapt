@@ -8,10 +8,10 @@ import { printJson } from './lib/scanner.mjs'
 import { readPackageJson } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 
-const USAGE = '用法: node scripts/types-diff.mjs --from <旧> --to <新> [--json] [--synth] | --current [--save] | --fetch <版本>'
+const USAGE = '用法: node scripts/types-diff.mjs --from <旧> --to <新> [--json] [--synth] | --current [--save] | --fetch <版本> [--force]'
 
 function parseArgs(argv) {
-  const out = { from: null, to: null, fetch: null, current: false, save: false, json: false, synth: false, help: false }
+  const out = { from: null, to: null, fetch: null, current: false, save: false, json: false, synth: false, force: false, help: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--from') out.from = argv[++i]
@@ -21,6 +21,7 @@ function parseArgs(argv) {
     else if (a === '--save') out.save = true
     else if (a === '--json') out.json = true
     else if (a === '--synth') out.synth = true
+    else if (a === '--force') out.force = true
     else if (a === '--help' || a === '-h') out.help = true
     else if (a.startsWith('--')) { process.stderr.write(`未知参数「${a}」\n${USAGE}\n`); process.exit(2) }
   }
@@ -43,9 +44,9 @@ export async function runTypesDiffCli(argv = process.argv.slice(2)) {
   if (args.help) { process.stderr.write(`${USAGE}\n`); return 0 }
   if (args.fetch) {
     try {
-      const res = await fetchVersionSignatureFromNpm(args.fetch)
+      const res = await fetchVersionSignatureFromNpm(args.fetch, { force: args.force })
       if (args.json) printJson(res)
-      else process.stdout.write(`已获取宿主 v${res.signature.version} 签名（来源: ${res.source}）${res.savedFile ? ` → ${res.savedFile}` : ''}\n`)
+      else process.stdout.write(`已获取宿主 v${res.signature.version} 签名（${Object.keys(res.signature.packages).length} 个包，来源: ${res.source}）${res.savedFile ? ` → ${res.savedFile}` : ''}\n`)
       return 0
     } catch (err) { process.stderr.write(`拉取历史版本签名失败: ${err.message}\n`); return 2 }
   }

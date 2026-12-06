@@ -981,8 +981,8 @@ test('guide-sync：guideVersionFor 优先目标版本，空目标退回本机版
 
 test('guide-sync：本机已是通道最新版时仍取本机版本当取版锚点（扫描走廊不空窗）', async () => {
   const localClone = tmpPluginDir('guide-local')
-  fs.mkdirSync(path.join(localClone, 'docs', 'upgrade-guide', 'v0.2.1-rc.2', 'topic'), { recursive: true })
-  fs.writeFileSync(path.join(localClone, 'docs', 'upgrade-guide', 'v0.2.1-rc.2', 'topic', 'guide.md'), '# x\n')
+  fs.mkdirSync(path.join(localClone, 'docs', 'upgrade-guide', 'v0.2.1-rc.3', 'topic'), { recursive: true })
+  fs.writeFileSync(path.join(localClone, 'docs', 'upgrade-guide', 'v0.2.1-rc.3', 'topic', 'guide.md'), '# x\n')
   const distTags = { latest: '0.2.1-rc.2', next: '0.2.1-rc.3', alpha: '0.2.1-alpha.5' }
   const fetcher = async () => ({ ok: true, json: async () => distTags })
   const result = await runGuideSync('0.2.1-rc.3', { fetcher, localClone, cacheRoot: tmpPluginDir('guide-anchor-cache') })

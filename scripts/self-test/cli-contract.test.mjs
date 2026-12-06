@@ -12,7 +12,7 @@
 // 「有结论」占用（见 SKILL.md 与各脚本头注），它们的用法错误保持 1。门禁只要求非 0。
 
 import assert from 'node:assert'
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,49 +35,64 @@ function isolatedEnv() {
   }
 }
 
-test(`CLI 契约：${ENTRIES.length} 个入口脚本对未知开关一律报错、不干活、不抛堆栈`, () => {
+function runNodeAsync(args, opts) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, args, { ...opts, encoding: 'utf8', timeout: 60_000 }, (err, stdout = '', stderr = '') => {
+      if (!err) return resolve({ status: 0, stdout, stderr, error: undefined })
+      const status = typeof err.code === 'number' ? err.code : null
+      resolve({ status, stdout, stderr, error: status === null ? err : undefined })
+    })
+  })
+}
+
+async function mapConcurrent(items, limit, fn) {
+  const results = new Array(items.length)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; results[i] = await fn(items[i]) }
+  }))
+  return results
+}
+
+test(`CLI 契约：${ENTRIES.length} 个入口脚本对未知开关一律报错、不干活、不抛堆栈`, async () => {
   const { cwd, env, cleanup } = isolatedEnv()
   try {
-    for (const entry of ENTRIES) {
-      const r = spawnSync(process.execPath, [path.join(SCRIPTS, entry), '--zz-unknown-flag'], {
-        cwd,
-        env,
-        encoding: 'utf8',
-        timeout: 60_000,
-      })
+    await mapConcurrent(ENTRIES, 8, async (entry) => {
+      const r = await runNodeAsync([path.join(SCRIPTS, entry), '--zz-unknown-flag'], { cwd, env })
       const out = `${r.stdout}\n${r.stderr}`
       assert.ok(r.error === undefined, `${entry} 没跑完: ${r.error?.message}`)
       assert.notStrictEqual(r.status, 0, `${entry} 把未知开关静默吞了（退出码 0）:\n${out.slice(0, 300)}`)
       assert.match(out, /未知参数/, `${entry} 没有说明是哪个参数错了:\n${out.slice(0, 300)}`)
       assert.doesNotMatch(r.stderr, /^\s+at .+:\d+:\d+\)?\s*$/m, `${entry} 用法错误不该抛堆栈:\n${r.stderr.slice(0, 300)}`)
-    }
+    })
   } finally {
     cleanup()
   }
 })
 
-test('CLI 契约：退出码 2 已被结论占用的入口，用法错误用 1，不与结论撞码', () => {
+test('CLI 契约：退出码 2 已被结论占用的入口，用法错误用 1，不与结论撞码', async () => {
   const { cwd, env, cleanup } = isolatedEnv()
   try {
-    const run = (entry) =>
-      spawnSync(process.execPath, [path.join(SCRIPTS, entry), '--zz-unknown-flag'], { cwd, env, encoding: 'utf8', timeout: 60_000 }).status
-    assert.strictEqual(run('run.mjs'), 1, 'run.mjs：2 = 有 critical/high 命中，用法错误应为 1')
-    assert.strictEqual(run('fleet-sweep.mjs'), 1, 'fleet-sweep：2 = 存在 broken，用法错误应为 1')
-    assert.strictEqual(run('run-log.mjs'), 1, 'run-log：2 = sanitize 的 PR 守卫拦截，用法错误应为 1')
+    const [r1, r2, r3] = await Promise.all(['run.mjs', 'fleet-sweep.mjs', 'run-log.mjs'].map((entry) =>
+      runNodeAsync([path.join(SCRIPTS, entry), '--zz-unknown-flag'], { cwd, env })
+    ))
+    assert.strictEqual(r1.status, 1, 'run.mjs：2 = 有 critical/high 命中，用法错误应为 1')
+    assert.strictEqual(r2.status, 1, 'fleet-sweep：2 = 存在 broken，用法错误应为 1')
+    assert.strictEqual(r3.status, 1, 'run-log：2 = sanitize 的 PR 守卫拦截，用法错误应为 1')
   } finally {
     cleanup()
   }
 })
 
-test('CLI 契约：会动文件的入口认得自己的合法开关（--help 不触发任何动作）', () => {
+test('CLI 契约：会动文件的入口认得自己的合法开关（--help 不触发任何动作）', async () => {
   const { cwd, env, cleanup } = isolatedEnv()
   try {
-    for (const entry of ['env-heal.mjs', 'fleet-sweep.mjs', 'plugin-audit.mjs', 'quick-smoke.mjs', 'code-scan.mjs', 'run-log.mjs']) {
-      const r = spawnSync(process.execPath, [path.join(SCRIPTS, entry), '--help'], { cwd, env, encoding: 'utf8', timeout: 60_000 })
+    await mapConcurrent(['env-heal.mjs', 'fleet-sweep.mjs', 'plugin-audit.mjs', 'quick-smoke.mjs', 'code-scan.mjs', 'run-log.mjs'], 6, async (entry) => {
+      const r = await runNodeAsync([path.join(SCRIPTS, entry), '--help'], { cwd, env })
       assert.strictEqual(r.status, 0, `${entry} --help 应退出 0:\n${r.stderr.slice(0, 200)}`)
       assert.match(`${r.stdout}${r.stderr}`, /用法/, `${entry} --help 应打印用法`)
       assert.doesNotMatch(r.stdout, /^\{/m, `${entry} --help 不该顺带干活输出 JSON`)
-    }
+    })
   } finally {
     cleanup()
   }

@@ -139,11 +139,12 @@ export async function runQuickSmoke(pluginRoot) {
       caveat: '冒烟通过 ≠ 宿主兼容；真冷启动验证用 plugin-upgrade 的 verify-runtime.mjs',
     }
   } catch (err) {
-    const msg = err?.message || String(err), isInject = /without inject/.test(msg)
+    const msg = err?.message || String(err), isInject = /without inject|is not injected|without declaring inject/i.test(msg)
+    const injectMatch = msg.match(/"([^"]+)" without inject/) || msg.match(/service ["']?([^"'\s]+)["']? is not injected/i)
     return {
       success: false, stage: isInject ? 'inject_contract' : 'runtime_execution', error: err.stack || msg,
       pkgName: pkg.name, version: pkg.version, entry: entryFile,
-      undeclaredInjectAccess: isInject ? [msg.match(/"([^"]+)" without inject/)?.[1]].filter(Boolean) : [],
+      undeclaredInjectAccess: isInject ? [injectMatch?.[1]].filter(Boolean) : [],
     }
   } finally { if (tmpDir) try { removeDirSafely(tmpDir) } catch {} }
 }

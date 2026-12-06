@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { test, tmpPluginDir } from './harness.mjs'
 import {
   extractSymbolsFromDts,
@@ -13,6 +14,7 @@ import {
   loadCachedSignature,
   loadSynthesizedGuides,
   writeSynthesizedGuides,
+  fetchVersionSignatureFromNpm,
 } from '../lib/types-diff.mjs'
 
 test('extractSymbolsFromDts：从类型声明中提取导出符号，注释不误报', () => {
@@ -196,4 +198,57 @@ test('loadSynthesizedGuides：rootDir 生效，第五个参数不再是摆设', 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('fetchVersionSignatureFromNpm：并发补全 @deepseek-ai/dsh-* 子包签名并容忍单个子包 404', async () => {
+  const makeTarGz = (entries) => {
+    const blocks = []
+    for (const [name, text] of Object.entries(entries)) {
+      const content = Buffer.from(text, 'utf8')
+      const header = Buffer.alloc(512, 0)
+      header.write(`package/${name}`, 0, 100, 'utf8')
+      header.write('0000644\0', 100, 8, 'utf8')
+      header.write(`${content.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'utf8')
+      header.write('0', 156, 1, 'utf8')
+      const pad = (512 - (content.length % 512)) % 512
+      blocks.push(header, content, Buffer.alloc(pad, 0))
+    }
+    blocks.push(Buffer.alloc(1024, 0))
+    return zlib.gzipSync(Buffer.concat(blocks))
+  }
+  const rootGz = makeTarGz({
+    'package.json': JSON.stringify({
+      name: '@deepseek-ai/dsh',
+      version: '0.2.3-alpha.99',
+      dependencies: {
+        '@deepseek-ai/dsh-session-store': '^0.2.3-alpha.99',
+        '@deepseek-ai/dsh-missing': '0.2.3-alpha.99',
+        'unrelated-pkg': '1.0.0',
+      },
+      types: 'dist/index.d.ts',
+    }),
+    'dist/index.d.ts': 'export declare function bootHost(): void;\n',
+  })
+  const subGz = makeTarGz({
+    'package.json': JSON.stringify({
+      name: '@deepseek-ai/dsh-session-store',
+      version: '0.2.3-alpha.99',
+      exports: { '.': './dist/index.js', './store': './dist/store.js' },
+      types: 'dist/index.d.ts',
+    }),
+    'dist/index.d.ts': 'export interface SessionData { id: string; }\nexport declare const sessions: unknown;\n',
+  })
+  const mockFetch = async (url) => {
+    const decoded = decodeURIComponent(url)
+    if (decoded.endsWith('/@deepseek-ai/dsh/0.2.3-alpha.99')) return { ok: true, json: async () => ({ dist: { tarball: 'https://mock/root.tgz' } }) }
+    if (url === 'https://mock/root.tgz') return { ok: true, arrayBuffer: async () => rootGz }
+    if (decoded.endsWith('/@deepseek-ai/dsh-session-store/0.2.3-alpha.99')) return { ok: true, json: async () => ({ dist: { tarball: 'https://mock/sub.tgz' } }) }
+    if (url === 'https://mock/sub.tgz') return { ok: true, arrayBuffer: async () => subGz }
+    return { ok: false, status: 404 }
+  }
+  const res = await fetchVersionSignatureFromNpm('0.2.3-alpha.99', { fetcher: mockFetch, save: false, force: true })
+  assert.ok(res.signature.packages['@deepseek-ai/dsh'], '应包含根包签名')
+  assert.ok(res.signature.packages['@deepseek-ai/dsh-session-store'], '应补全 @deepseek-ai/dsh-session-store 子包签名')
+  assert.ok(res.signature.packages['@deepseek-ai/dsh-session-store'].symbols.some((s) => s.name === 'SessionData'), '应提取子包导出符号 SessionData')
+  assert.strictEqual(res.subpackageErrors?.length, 1, '单个缺失子包应记入 subpackageErrors 而不中断整体拉取')
 })

@@ -11,7 +11,7 @@ import { findUnknownFlag, usageError } from './lib/usage.mjs'
 const trashDir = () => path.join(os.homedir(), '.dsh', '.trash', new Date().toISOString().slice(0, 10))
 
 export function healOverlays({ dryRun = true } = {}) {
-  const findings = probeEnvironment(process.cwd()).overlayFindings
+  const findings = probeEnvironment(process.cwd(), { skipTsconfig: true, skipActivation: true, skipProcesses: true }).overlayFindings
   const actions = findings.filter((f) => f.severity === 'critical').map((f) => ({
     from: f.path, to: path.join(trashDir(), f.profile, path.basename(f.path)), package: f.package, version: f.version, dryRun,
   }))
