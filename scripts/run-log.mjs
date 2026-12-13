@@ -26,6 +26,8 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
     for (const lr of diag.runs) {
       for (const fp of lr.failedPlugins || []) if (fp.plugin === name || fp.package === name) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'failed-plugin', detail: fp.error || fp.plugin })
       for (const w of lr.waitingForServices || []) if (w.plugin === name) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'waiting-services', detail: w.missing })
+      for (const ie of lr.inactiveEntries || []) if (ie.package === name || ie.id === name) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'inactive-entry', detail: ie.error || ie.id })
+      for (const sb of lr.skippedBundles || []) if (sb.package === name || sb.bundle === name) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'skipped-bundle', detail: sb.error || sb.bundle })
       for (const em of lr.errorMessages || []) { const t = em.args.join(' '); if (t.includes(name)) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'error-message', detail: t.slice(0, 200) }) }
     }
     const clean = run.phases?.scan === STAGE_STATUS.OK && !(run.criticalOrHigh > 0)

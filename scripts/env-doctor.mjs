@@ -19,7 +19,6 @@ export { resolveEntryFile, pickExistingEntry, findGlobalDsh, candidateGlobalRoot
 
 const HOME = os.homedir()
 const dshDir = () => process.env.DSH_PFA_DSH_HOME || path.join(HOME, '.dsh')
-const DSH_SUITE_PACKAGES = new Set(['dsh-tools', 'dsh-invariants', 'dsh-session', 'dsh-client-ui-primitives', 'dsh-user-questions', 'dsh-schedule', 'dsh-attachments', 'dsh-subagent-claude-code', 'dsh-subagent-codex', 'dsh-experimental-code-runtime-python'])
 const SERVICE_SIGNATURES = [{ name: 'sessionQuery', pattern: /dsh-session-query/ }, { name: 'sessions', pattern: /dsh-session-store|\bsessions\b/ }, { name: 'llm', pattern: /dsh-llm/ }, { name: 'tools', pattern: /dsh-tool|\btools\b/ }, { name: 'webServer', pattern: /web|server/ }]
 const TSCONFIG_SKIP = new Set(['node_modules', 'dist', 'lib', 'coverage', '.git', '.trash', 'tmp'])
 
@@ -45,7 +44,7 @@ function listProfiles() {
   return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map((e) => e.name)
 }
 
-function scanOverlay(profile, globalVersion) {
+export function scanOverlay(profile, hostVersion, { isDesktop = false, skipGlobalSibling = false } = {}) {
   const nm = path.join(dshDir(), 'profiles', profile, 'node_modules', '@deepseek-ai')
   if (!fs.existsSync(nm)) return []
   let overlayText = ''
@@ -60,15 +59,18 @@ function scanOverlay(profile, globalVersion) {
       if (overlayText && isDeliberateRosterInsert(overlayText, fullName)) { reasons.push('上游宿主已移除该包，但 overlay 有显式补挂行（兼容垫片，有意保留）'); severity = 'info' }
       else { reasons.push('上游宿主已移除该包，留在覆盖层会导致运行时装载冲突'); severity = 'critical' }
     }
-    const sibling = findGlobalPackageVersion(fullName)
-    if (sibling && compareVersions(pkg.version, sibling) !== 0) {
-      reasons.push(`覆盖层版本 (${pkg.version}) 与全局宿主所带版本 (${sibling}) 不一致，优先解析会引发接口破坏`)
-      severity = 'critical'
+    if (!skipGlobalSibling) {
+      const sibling = findGlobalPackageVersion(fullName)
+      if (sibling && compareVersions(pkg.version, sibling) !== 0) {
+        reasons.push(`覆盖层版本 (${pkg.version}) 与全局宿主所带版本 (${sibling}) 不一致，优先解析会引发接口破坏`)
+        severity = 'critical'
+      }
     }
-    if (globalVersion && (fullName.startsWith('@deepseek-ai/dsh') || fullName.startsWith('@deepseek-ai/cordis') || DSH_SUITE_PACKAGES.has(name))) {
-      const pv = parseVersion(pkg.version), gv = parseVersion(globalVersion)
+    if (hostVersion && (fullName.startsWith('@deepseek-ai/dsh') || fullName.startsWith('@deepseek-ai/cordis'))) {
+      const pv = parseVersion(pkg.version), gv = parseVersion(hostVersion)
       if (pv.major !== gv.major || pv.minor !== gv.minor) {
-        reasons.push(`DSH 套件子包版本 (${pkg.version}) 与全局宿主版本 (${globalVersion}) 跨 minor 脱节`)
+        const hostLabel = isDesktop ? '桌面 APP 宿主版本' : '全局宿主版本'
+        reasons.push(`DSH 套件子包版本 (${pkg.version}) 与${hostLabel} (${hostVersion}) 跨 minor 脱节`)
         severity = severity || 'high'
       }
     }
@@ -117,7 +119,7 @@ export function parsePatchEntries(text) {
     const live = block.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
     if (!/^\s*-\s/.test(live)) continue
     const hdr = live.split('\n').slice(0, 6).join('\n')
-    const parts = [...new Set([hdr.match(/name:\s*['"]?([\w@/.-]+)['"]?/)?.[1], hdr.match(/id:\s*['"]?([\w@/.-]+)['"]?/)?.[1], hdr.match(/^\s*-\s*insert:\s*(\S+)/m)?.[1]].filter(Boolean))]
+    const parts = [...new Set([hdr.match(/name:\s*['"]?([\w@/.-]+)['"]?/)?.[1], hdr.match(/id:\s*['"]?([\w@/.-]+)['"]?/)?.[1], hdr.match(/^\s*-\s*insert:\s*['"]?([\w@/.-]+)['"]?/m)?.[1]].filter(Boolean))]
     if (!parts.length) continue
     if (/^\s*disabled:\s*true\b/m.test(live)) parts.push('disabled: true')
     entries.push(`- ${parts.join(' ')}`)
@@ -386,7 +388,13 @@ export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = fal
     desktopApp.mismatch = `APP 捆绑宿主 ${desktopApp.hostVersion} ≠ npm 全局宿主 ${globalDsh.version}：desktop profile 的结论以 APP 版本为准，web 等其余 profile 以 npm 版本为准`
   }
   const profiles = listProfiles()
-  const overlayFindings = profiles.flatMap((p) => scanOverlay(p, globalDsh?.version))
+  const overlayFindings = profiles.flatMap((p) => {
+    const isDesktop = p.includes('desktop')
+    const hasDesktopHost = Boolean(isDesktop && desktopApp?.hostVersion)
+    const hostVer = hasDesktopHost ? desktopApp.hostVersion : globalDsh?.version
+    const skipGlobalSibling = Boolean(hasDesktopHost && globalDsh?.version && desktopApp.hostVersion !== globalDsh.version)
+    return scanOverlay(p, hostVer, { isDesktop: hasDesktopHost, skipGlobalSibling })
+  })
   const installedPlugins = listInstalledPlugins()
   const sharedFarmFindings = scanSharedFarm({})
   const runningProcesses = skipProcesses ? [] : readRunningDshProcesses()

@@ -194,7 +194,11 @@ export function discoverHostLogOnlyPlugins(runs, rawList, { dshHome = null, prof
   const knownDirs = new Set(rawList.map((i) => i.dir && realpathOf(i.dir)).filter(Boolean))
   const seen = new Set(), out = []
   for (const run of runs || []) {
-    const failures = [...(run.failedPlugins || []).map((f) => f.package || f.plugin), ...(run.inactiveEntries || []).map((e) => e.package || e.id)]
+    const failures = [
+      ...(run.failedPlugins || []).map((f) => f.package || f.plugin),
+      ...(run.inactiveEntries || []).map((e) => e.package || e.id),
+      ...(run.skippedBundles || []).map((s) => s.package || s.bundle),
+    ]
     for (const name of failures) {
       if (!name || seen.has(name) || known.has(name) || (!includeOfficial && name.startsWith('@deepseek-ai/'))) continue
       seen.add(name)
@@ -273,10 +277,17 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   const useProfLogs = item.installed && item.profile && item.profile !== 'workspace' && item.profile !== 'host-log' && logFailuresByProfile instanceof Map
   const scopedF = useProfLogs ? logFailuresByProfile.get(item.profile) : logFailures
   const scopedD = useProfLogs ? logFailuresByDirByProfile?.get(item.profile) : logFailuresByDir
-  const hostLogHit = scopedF?.get(pkg.name || item.name) ?? (dir ? scopedD?.get(realpathOf(dir)) : null) ?? null
+  const hostLogHit = scopedF?.get(pkg.name || item.name) ?? scopedF?.get(item.name) ?? (dir ? scopedD?.get(realpathOf(dir)) : null) ?? null
   if (item.installed && item.state !== LIFECYCLE_STATE.DISABLED && hostLogHit) {
-    issues.push(`宿主日志异常: ${hostLogHit}`)
-    if (healthStatus === HEALTH_STATUS.HEALTHY) healthStatus = HEALTH_STATUS.WARNING
+    const isSkipped = typeof hostLogHit === 'object' && hostLogHit.kind === 'skipped-bundle'
+    const msg = typeof hostLogHit === 'string' ? hostLogHit : hostLogHit.message
+    if (isSkipped) {
+      issues.unshift(`宿主日志拦截(跳过未加载): ${msg}`)
+      healthStatus = HEALTH_STATUS.BROKEN
+    } else {
+      issues.push(`宿主日志异常: ${msg}`)
+      if (healthStatus === HEALTH_STATUS.HEALTHY) healthStatus = HEALTH_STATUS.WARNING
+    }
   }
 
   return {
@@ -306,6 +317,10 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
         const prof = r.meta?.profile || (/^dsh-web(?:\.|$)/.test(r.file) ? 'web' : null)
         const pf = prof ? (logFailuresByProfile.get(prof) || (logFailuresByProfile.set(prof, new Map()), logFailuresByProfile.get(prof))) : null
         for (const fp of r.failedPlugins || []) { addF(logFailures, fp.package || fp.plugin, fp.error || '启动失败'); if (pf) addF(pf, fp.package || fp.plugin, fp.error || '启动失败') }
+        for (const sb of r.skippedBundles || []) {
+          const hit = { kind: 'skipped-bundle', message: sb.error || '版本不兼容被宿主跳过' }
+          for (const k of new Set([sb.package, sb.bundle].filter(Boolean))) { addF(logFailures, k, hit); if (pf) addF(pf, k, hit) }
+        }
         for (const ie of r.inactiveEntries || []) { addF(logFailures, ie.package, ie.error || '未激活'); if (pf) addF(pf, ie.package, ie.error || '未激活') }
       }
     } catch {}

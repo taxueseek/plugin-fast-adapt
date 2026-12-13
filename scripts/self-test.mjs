@@ -59,8 +59,7 @@ process.on('exit', () => {
   }
 })
 
-// 用例登记与运行已抽到 scripts/self-test/harness.mjs；章节按节拆到同目录的
-// *.test.mjs，本文件只 import 各节并执行（2200 行体积门禁，见文件末）。
+// 用例登记与运行在 scripts/self-test/harness.mjs；各节拆到同目录 *.test.mjs（2200 行门禁见文件末）。
 import { test, tmpPluginDir, runTests, tests } from './self-test/harness.mjs'
 import './self-test/scaffold.test.mjs'
 import './self-test/desktop.test.mjs'
@@ -83,6 +82,7 @@ import './self-test/fixtures.test.mjs'
 import './self-test/cli.test.mjs'
 import './self-test/cli-contract.test.mjs'
 import './self-test/lexer.test.mjs'
+import './self-test/dsh-030-adapt.test.mjs'
 // 本节放最后：里面的守卫要等前面所有用例跑完才核对真实台账有没有被写。
 import './self-test/runlog.test.mjs'
 

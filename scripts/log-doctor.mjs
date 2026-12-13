@@ -18,6 +18,7 @@ const SIGNALS = [
   { id: 'package-subpath-not-exported', re: /ERR_PACKAGE_PATH_NOT_EXPORTED/, action: '插件导入了宿主包未在 exports 公开的子路径（如 ./internal）：先核对上游是否已发新版适配，未发则按官方迁移指南替换公开入口并回传 PR。' },
   { id: 'module-not-found', re: /ERR_MODULE_NOT_FOUND/, action: '插件或共享农场找不到目标模块：跑 env-doctor 查 sharedFarmFindings 悬空软链与 overlayFindings，或核对包是否已从宿主移除。' },
   { id: 'patch-entry-not-found', re: /patch: entry .* not found/, action: 'cordis.patch.yml 挂了不存在的插件条目：从 patch 层移除或修正包名/挂载 id。' },
+  { id: 'incompatible-bundle', re: /skipping profile bundle ["'][^"']+["']:\s*Error:\s*Plugin\s+\S+\s+is incompatible with dsh/i, action: '插件 peerDependencies / 准入声明与当前 DSH 宿主版本不兼容，宿主启动时直接跳过未加载：更新插件兼容声明，或在确认风险后执行 dsh plugin allow-version 临时豁免。' },
   { id: 'entry-not-activate', re: /entry did not activate|entries did not activate/, action: '有可选条目未激活：看 inactiveEntries 里每条的错误原文定位插件；客户端半卡 loading 时再核 dsh.client.inject 名册与产物。' },
   { id: 'resource-locked', re: /already owned by process|already locked|EBUSY|lock(?:ed)? by (?:another )?process/i, action: '多个宿主进程在抢同一份资源（web 与桌面 APP 同时开最常见）：ps 看占用进程是否还活着，只留一个宿主，或把该插件在其中一个 profile 禁用。不是插件代码缺陷。' },
   { id: 'hmr-disposed', re: /HMR is disposed/, action: '热重载上下文已销毁：重启宿主进程即可，不是插件缺陷。' },
@@ -42,6 +43,46 @@ export function listLogFiles(logsDir = DEFAULT_LOGS_DIR, { limit = 10, pattern =
   return limit ? files.slice(0, limit) : files
 }
 
+const normalizePnpmPath = (s) => String(s || '').replace(/\/node_modules\/\.pnpm\/[^/\s]+\/node_modules\//g, '/node_modules/')
+
+export function sliceLatestBoot(text) {
+  const lines = String(text || '').split(/\r?\n/)
+  const boots = []
+  for (let i = 0; i < lines.length; i++) {
+    if (/^dsh web:\s*https?:\/\//.test(lines[i])) boots.push(i)
+  }
+  if (boots.length < 2) return { text: String(text || ''), bootCount: boots.length, scope: 'full' }
+  return { text: lines.slice(boots[boots.length - 2] + 1).join('\n'), bootCount: boots.length, scope: 'latest-boot' }
+}
+
+export function parseSkippedBundles(text) {
+  const byKey = new Map()
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.match(/dsh:\s*skipping profile bundle\s+["']([^"']+)["']:\s*(.+)$/)
+    if (!m) continue
+    const bundle = m[1].trim()
+    const rawError = m[2].trim()
+    const compat = rawError.match(/Plugin\s+(@?[^@\s]+)@([^\s:]+)\s+is incompatible with dsh\s+([^\s:]+)(?::\s*requirements\s+(\{.*?\}))?/i)
+    const pkg = compat ? compat[1] : bundle
+    const version = compat ? compat[2] : null
+    const hostVersion = compat ? compat[3] : null
+    const requirements = compat?.[4] || null
+    const key = `${bundle}\0${pkg}\0${version || ''}\0${hostVersion || ''}`
+    const prev = byKey.get(key)
+    if (prev) prev.count = (prev.count || 1) + 1
+    else byKey.set(key, {
+      bundle,
+      package: pkg,
+      version,
+      hostVersion,
+      requirements,
+      error: compat ? `Plugin ${pkg}@${version} is incompatible with dsh ${hostVersion}${requirements ? `: requirements ${requirements}` : ''}` : rawError.slice(0, 240),
+      count: 1,
+    })
+  }
+  return [...byKey.values()]
+}
+
 export function parseInactiveEntries(text) {
   const byKey = new Map(), lines = text.split('\n')
   for (let i = 0; i < lines.length; i++) {
@@ -51,7 +92,9 @@ export function parseInactiveEntries(text) {
       if (/^\s+at\s/.test(lines[j])) continue
       const m = lines[j].match(/^(\S+) \(([^)]+)\): (.*)$/)
       if (!m) break
-      const entry = { id: m[1], package: m[2], error: m[3].trim() }, key = `${entry.id}\0${entry.package}\0${entry.error}`
+      const err = m[3].trim()
+      const entry = { id: m[1], package: m[2], error: err }
+      const key = `${entry.id}\0${entry.package}\0${normalizePnpmPath(err)}`
       const prev = byKey.get(key)
       if (prev) prev.count = (prev.count || 1) + 1
       else byKey.set(key, entry)
@@ -152,7 +195,7 @@ export function parseStartupLog(text) {
   }
 }
 
-export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = null, crashDir = DEFAULT_CRASH_DIR } = {}) {
+export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = null, crashDir = DEFAULT_CRASH_DIR, allHistory = false } = {}) {
   const files = listLogFiles(logsDir, { limit, pattern }), runs = [], signalCounts = new Map(), signalLogs = new Map()
   const countSignals = (sigs, file) => { for (const s of sigs) { signalCounts.set(s.id, (signalCounts.get(s.id) || 0) + 1); (signalLogs.get(s.id) || (signalLogs.set(s.id, []), signalLogs.get(s.id))).push(file) } }
   const signalsIn = (text) => SIGNALS.filter((s) => s.re.test(text)).map(({ id, action }) => ({ id, action }))
@@ -161,9 +204,12 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
     let text = ''
     try { text = fs.readFileSync(file.path, 'utf8') } catch { continue }
     const isStartup = /^startup-/.test(file.file)
-    const parsed = isStartup ? parseStartupLog(text) : { meta: null, errorSummary: null, errorBlock: null, failedPlugins: [], waitingForServices: [], messages: [], signals: signalsIn(text) }
-    parsed.inactiveEntries = parseInactiveEntries(text)
-    runs.push({ file: file.file, mtimeMs: file.mtimeMs, size: file.size, isStartup, ...parsed })
+    const sliced = !isStartup && !allHistory ? sliceLatestBoot(text) : { text, bootCount: 0, scope: 'full' }
+    const scanText = sliced.text
+    const parsed = isStartup ? parseStartupLog(scanText) : { meta: null, errorSummary: null, errorBlock: null, failedPlugins: [], waitingForServices: [], messages: [], signals: signalsIn(scanText) }
+    parsed.inactiveEntries = parseInactiveEntries(scanText)
+    parsed.skippedBundles = parseSkippedBundles(scanText)
+    runs.push({ file: file.file, mtimeMs: file.mtimeMs, size: file.size, isStartup, scope: sliced.scope, ...(sliced.bootCount ? { bootCount: sliced.bootCount } : {}), ...parsed })
     countSignals(parsed.signals, file.file)
   }
 
@@ -174,7 +220,7 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
     const parsed = parseCrashReport(text, r.file)
     const hb = parseStartupLog(`  error: ${parsed.hostDiagnostic ?? parsed.errorText}`)
     const signals = signalsIn([parsed.errorText, parsed.hostDiagnostic, parsed.rendererConsole].filter(Boolean).join('\n'))
-    crashReports.push({ ...parsed, failedPlugins: hb.failedPlugins, waitingForServices: hb.waitingForServices, inactiveEntries: parseInactiveEntries(parsed.hostDiagnostic ?? parsed.errorText), signals })
+    crashReports.push({ ...parsed, failedPlugins: hb.failedPlugins, waitingForServices: hb.waitingForServices, inactiveEntries: parseInactiveEntries(parsed.hostDiagnostic ?? parsed.errorText), skippedBundles: parseSkippedBundles(parsed.hostDiagnostic ?? parsed.errorText), signals })
     countSignals(signals, r.file)
   }
 
@@ -182,13 +228,13 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
     .map(([id, count]) => ({ id, count, action: SIGNALS.find((s) => s.id === id)?.action || null, logs: signalLogs.get(id) || [] }))
     .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id))
   const verdict = !signalSummary.length && !crashReports.length ? LOG_DOCTOR_VERDICT.CLEAN
-    : (crashReports.length > 0 || signalSummary.some((r) => ['port-in-use', 'undeclared-inject', 'inactive-required-service', 'entry-not-activate', 'package-subpath-not-exported'].includes(r.id))) ? LOG_DOCTOR_VERDICT.HOST_FAILURE : LOG_DOCTOR_VERDICT.WARNINGS
+    : (crashReports.length > 0 || signalSummary.some((r) => ['port-in-use', 'undeclared-inject', 'inactive-required-service', 'incompatible-bundle', 'entry-not-activate', 'package-subpath-not-exported'].includes(r.id))) ? LOG_DOCTOR_VERDICT.HOST_FAILURE : LOG_DOCTOR_VERDICT.WARNINGS
   return { logsDir, scanned: files.length, runs, crashDir, crashReports, signalSummary, verdict }
 }
 
 if (isMainEntry(import.meta.url)) {
-  const USAGE = '用法: node scripts/log-doctor.mjs [--logs <目录>] [--limit N] [--pattern <正则>] [--crash-dir <目录>]'
-  const argv = process.argv.slice(2), flags = { limit: 5, pattern: null, logs: DEFAULT_LOGS_DIR, crashDir: DEFAULT_CRASH_DIR }
+  const USAGE = '用法: node scripts/log-doctor.mjs [--logs <目录>] [--limit N] [--pattern <正则>] [--crash-dir <目录>] [--all-history]'
+  const argv = process.argv.slice(2), flags = { limit: 5, pattern: null, logs: DEFAULT_LOGS_DIR, crashDir: DEFAULT_CRASH_DIR, allHistory: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--help' || a === '-h') { process.stderr.write(`${USAGE}\n`); process.exit(0) }
@@ -196,9 +242,10 @@ if (isMainEntry(import.meta.url)) {
     else if (a === '--limit') flags.limit = Number(argv[++i]) || 5
     else if (a === '--pattern') flags.pattern = argv[++i]
     else if (a === '--crash-dir') flags.crashDir = argv[++i]
+    else if (a === '--all-history') flags.allHistory = true
     else if (a.startsWith('--')) usageError(USAGE, `未知参数「${a}」`)
   }
-  const report = diagnoseLogs({ logsDir: flags.logs, limit: flags.limit, pattern: flags.pattern, crashDir: flags.crashDir })
+  const report = diagnoseLogs({ logsDir: flags.logs, limit: flags.limit, pattern: flags.pattern, crashDir: flags.crashDir, allHistory: flags.allHistory })
   printJson(report)
   process.stderr.write(`\n日志目录: ${report.logsDir}（扫 ${report.scanned} 份）\n结论: ${report.verdict}\n`)
   for (const run of report.runs) {
@@ -211,6 +258,15 @@ if (isMainEntry(import.meta.url)) {
       if (fp.error) process.stderr.write(`    ${fp.error}\n`)
     }
     for (const w of run.waitingForServices) process.stderr.write(`  等待服务: ${w.plugin}${w.required ? ' (required)' : ''} → ${w.missing}\n`)
+  }
+  for (const run of report.runs) {
+    if (!run.skippedBundles?.length) continue
+    const scopeTag = run.scope === 'latest-boot' ? `（最近 1 次启动，共 ${run.bootCount} 次）` : ''
+    process.stderr.write(`\n[${run.file}] 启动跳过未加载的 bundle ${run.skippedBundles.length} 个${scopeTag}\n`)
+    for (const s of run.skippedBundles) {
+      const repeat = s.count > 1 ? ` (×${s.count})` : ''
+      process.stderr.write(`  ${s.bundle}${s.package !== s.bundle ? ` (${s.package})` : ''}${repeat}\n    ${s.error}\n`)
+    }
   }
   for (const run of report.runs) {
     if (!run.inactiveEntries?.length) continue
