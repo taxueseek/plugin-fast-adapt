@@ -29,11 +29,17 @@ DSH 插件升级适配与防御性审核主入口。按意图只读对应一条�
 node scripts/run.mjs <插件目录> [--compact] [--check-upstream] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--fix [--apply]] [--no-clone] [--no-smoke] [--no-typecheck] [--real-smoke] [--run-tests] [--strict] [--force]
 node scripts/fleet-sweep.mjs [--installed|--workspace] [--dedupe] [--pr-ready] [--json]
 node scripts/run-log.mjs doctor          # 装了没生效/报错第一站：运行日志 × 宿主日志交叉核对
+node scripts/types-diff.mjs --from <旧> --to <新> [--synth|--json]   # 宿主类型签名差分与虚拟指南合成
 node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 ```
 
 - **退出码**：`0` 干净；`2` 有 critical/high 命中、typecheck/单测/真冷启动失败，或 `--strict` 下扫描未覆盖到目标版本。
-- **零等待缓存**：ASAR 头表、桌面宿主能力、宿主签名快照与三元版本账本（Plugin × Host × Skill）均自动缓存；源码未变且三元版本一致时 `run.mjs` 毫秒级直通。
+- **共享内核**：`run.mjs`、`fleet-sweep.mjs`、`write-gate.mjs` 与原生插件工具统一走 `scripts/lib/engine.mjs`；`run.mjs` 默认产出 `fixPlan`（dry-run），客户端插件（声明 `dsh.client`）自动附带 `cuaVerifyPlan`，`--fix --apply` 才先备份再落盘。
+- **零等待缓存**：ASAR 头表、桌面宿主能力、宿主签名快照与三元版本账本（Plugin × Host × Skill）均自动缓存；内容指纹（递归路径 + mtime + size）失效，源码未变且三元版本一致时 `run.mjs` 毫秒级直通；指南解析本地快照优先，网络失败不阻断显式目标扫描。
+
+## 原生插件形态
+
+本仓自身可作为 DSH 插件挂载（`cordis.patch.yml`）：提供 `ctx.fastAdapt` 服务（`audit` / `doctor` / `smoke` / `fleet` / `heal`）与四个工具：`dsh_fast_adapt_audit`、`dsh_fast_adapt_doctor`、`dsh_fast_adapt_smoke`、`dsh_fast_adapt_batch`。批处理工具走共享内核（本地指南扫描、每插件独立激活探测、默认 `fixPlan`、客户端 CUA 验收单）。`Config.defaultTarget` 指定 audit / batch 缺省目标宿主版本，`Config.autoHealDryRun`（默认 `true`）控制 `heal` 默认是否干跑。
 
 ## 核心纪律与安全边界
 
@@ -50,7 +56,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 参考文档：`references/user-guide.md`、`references/legacy-migration-sop.md`、`references/heuristics.md`、`references/incident-ledger.md`、`references/ci-snippet.md`。
 
 ```sh
-npm test              # 373 项断言（零网络、零外部依赖）
+npm test              # 378 项断言（零网络、零外部依赖）
 npm run docs:sync     # 同步断言数到文档
 ```
 
@@ -78,6 +84,6 @@ npm run docs:sync     # 同步断言数到文档
 | `sync-skill.mjs` | 技能面同步与漂移检查 |
 | `sync-doc-count.mjs` | 自检断言数唯一写入口（`npm run docs:sync`） |
 | `release-check.mjs` | 发布前只读预检（版本一致/pack/tag/npm/自检/工作区） |
-| `cli.mjs` | npm bin 入口（`npx plugin-fast-adapt doctor\|fleet\|check\|fix\|logs\|new`，进程内直调） |
+| `cli.mjs` | npm bin 入口（`npx plugin-fast-adapt doctor\|fleet\|check\|fix\|logs\|new\|types`，进程内直调） |
 | `self-test.mjs` | 自检主入口 |
-| `scripts/lib/` | 词法扫描、指南解析、类型差分、常设规则、运行日志、客户端半、宿主探测、ASAR 缓存、PR 守卫、备份与状态词表 |
+| `scripts/lib/` | 共享编排内核（`engine.mjs`）、递归内容指纹（`fingerprint.mjs`）、词法扫描、指南解析、类型差分、常设规则、运行日志、客户端半、宿主探测、ASAR 缓存、PR 守卫、备份与状态词表 |

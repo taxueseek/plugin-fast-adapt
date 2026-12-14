@@ -20,7 +20,6 @@ import { resolveHostModules, verifyWithHostModules } from '../lib/host-modules.m
 // 形态真跑 quick-smoke）、挂载层可被 env-doctor 的 parsePatchEntries 识别
 // （「装了不生效」是 env-doctor 查的头号事故，生成的骨架必须天然可挂载）。
 
-const SCAFFOLD_FORMS = ['tool', 'hook', 'service', 'config', 'llm-adapter']
 async function scaffoldTo(name, options) {
   const dir = tmpPluginDir(`scaffold-${name}`)
   trackTmpDir(dir)

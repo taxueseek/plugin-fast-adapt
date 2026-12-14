@@ -11,6 +11,7 @@ import { findGlobalDsh } from './env-doctor.mjs'
 import { cacheRoot as resolveCacheRoot } from './lib/cache-root.mjs'
 import { VERSION_VERDICT } from './lib/run-states.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 const DIST_TAGS_URL = 'https://registry.npmjs.org/-/package/@deepseek-ai/dsh/dist-tags'
 const HARNESS_REPO = 'https://github.com/deepseek-ai/deepseek-harness.git'
@@ -166,17 +167,39 @@ export function fetchReleaseNoteIfMissing(targetVersion, { cacheRoot = null } = 
   } catch { return null }
 }
 
-export async function runGuideSync(localVersion, { clone = false, fetcher = null, localClone = null, cacheRoot = null, targetVersion = null, branchSnapshot = false } = {}) {
+export async function runGuideSync(localVersion, { clone = false, fetcher = null, localClone = null, cacheRoot = null, targetVersion = null, branchSnapshot = false, offline = false } = {}) {
   const cr = cacheRoot || defaultCacheRoot()
-  const metadata = await fetchNpmMetadata({ fetcher, cachePath: path.join(cr, 'npm-metadata.json') })
-  const resolution = resolveTargetVersion(localVersion, metadata['dist-tags'])
-  const guideVersion = guideVersionFor(resolution, localVersion, metadata['dist-tags'], targetVersion)
+  // 本地优先：调用方给了显式目标版本时，指南获取不依赖 npm dist-tags；
+  // 没给目标时也只在本地完全无指南可兜底的情况下才把网络失败当错误抛出。
+  let metadata = null, metadataError = null
+  const needMetadata = !targetVersion && !offline
+  if (needMetadata) {
+    try { metadata = await fetchNpmMetadata({ fetcher, cachePath: path.join(cr, 'npm-metadata.json') }) }
+    catch (err) { metadataError = err }
+  }
+  const distTags = metadata?.['dist-tags'] ?? null
+  const localCloneFound = localClone ?? findLocalClone()
+  const localCloneRoot = localCloneFound ? path.join(localCloneFound, 'docs', 'upgrade-guide') : null
+  const localGuideAvailable = Boolean(
+    (localCloneRoot && fs.existsSync(localCloneRoot))
+    || fs.existsSync(path.join(cr, SNAPSHOT_DIR, 'docs', 'upgrade-guide'))
+    || (localVersion ? fs.existsSync(cacheDirFor(localVersion, cr)) : false)
+    || (targetVersion ? fs.existsSync(cacheDirFor(targetVersion, cr)) : false),
+  )
+  if (metadataError && !targetVersion && !localGuideAvailable) throw metadataError
+  const resolution = metadata
+    ? resolveTargetVersion(localVersion, distTags)
+    : {
+        verdict: VERSION_VERDICT.UNKNOWN_LOCAL, localVersion: localVersion ?? null, channels: [],
+        target: targetVersion || null,
+        reason: metadataError ? `npm dist-tags 不可用（${metadataError.message}），以本地版本/显式目标为准`
+          : targetVersion ? '未查询 npm dist-tags（显式目标模式，本地优先）' : '未查询 npm dist-tags（离线模式）',
+      }
+  const guideVersion = guideVersionFor(resolution, localVersion, distTags, targetVersion)
   let guides = { source: 'unavailable', root: null, versions: [] }, snapshotError = null
 
   if (guideVersion) {
-    const lc = localClone ?? findLocalClone()
-    const lcRoot = lc ? path.join(lc, 'docs', 'upgrade-guide') : null
-    if (lcRoot && fs.existsSync(lcRoot)) guides = { source: 'local-clone', root: lcRoot, versions: listGuideVersions(lcRoot) }
+    if (localCloneRoot && fs.existsSync(localCloneRoot)) guides = { source: 'local-clone', root: localCloneRoot, versions: listGuideVersions(localCloneRoot) }
     if (guides.source === 'unavailable' && branchSnapshot) {
       const snap = syncBranchSnapshot({ cacheRoot: cr, allowRefresh: clone })
       if (snap.root) guides = snap; else snapshotError = snap.error
@@ -186,7 +209,7 @@ export async function runGuideSync(localVersion, { clone = false, fetcher = null
       if (cached.root) guides = { ...cached, frozen: true, warning: snapshotError }
     }
     if (guides.source === 'unavailable' && clone) {
-      const tag = `dsh-v${guideVersion}`, dt = metadata['dist-tags'], known = readMissingTag(tag, dt, { cacheRoot: cr })
+      const tag = `dsh-v${guideVersion}`, dt = distTags, known = readMissingTag(tag, dt, { cacheRoot: cr })
       if (known) guides = { source: 'error', root: null, versions: [], error: known.error, negativeCache: true }
       else {
         try { guides = { ...cloneGuides(guideVersion, { cacheRoot: cr }), frozen: true } }
@@ -203,23 +226,18 @@ export async function runGuideSync(localVersion, { clone = false, fetcher = null
     }
     if (guides.source === 'unavailable' && snapshotError) guides = { source: 'error', root: null, versions: [], error: snapshotError }
   }
-  return { resolution, guides, guideVersion, metadataSource: metadata._metadataSource || 'network' }
+  const metadataSource = metadata?._metadataSource
+    || (offline ? 'offline' : targetVersion ? 'skipped-explicit-target' : 'unavailable')
+  return { resolution, guides, guideVersion, metadataSource, ...(metadataError && !metadata ? { metadataError: String(metadataError.message || metadataError).slice(0, 200) } : {}) }
 }
 
 if (isMainEntry(import.meta.url)) {
-  const argv = process.argv.slice(2), checkMode = argv.includes('--check')
   const USAGE = '用法: node scripts/guide-sync.mjs [<本机版本>] [--target <扫描目标>] [--clone] [--check]'
-  let targetVersion = null, positional = null
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--check' || a === '--clone') continue
-    if (a === '--target') { targetVersion = argv[++i] ?? null; continue }
-    if (a === '--help' || a === '-h') { process.stderr.write(`${USAGE}\n`); process.exit(0) }
-    if (a.startsWith('--')) { process.stderr.write(`未知参数「${a}」\n${USAGE}\n`); process.exit(2) }
-    if (!positional) positional = a
-  }
-  const local = positional || (checkMode ? findGlobalDsh()?.version ?? null : null)
-  runGuideSync(local, { clone: argv.includes('--clone') || checkMode, targetVersion, branchSnapshot: true }).then((r) => {
+  const { flags, positional, help } = parseCliFlags(process.argv.slice(2), { booleans: ['check', 'clone'], values: ['target'], usage: USAGE, exitCode: 2 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
+  const checkMode = Boolean(flags.check), targetVersion = flags.target ?? null
+  const local = positional[0] || (checkMode ? findGlobalDsh()?.version ?? null : null)
+  runGuideSync(local, { clone: Boolean(flags.clone) || checkMode, targetVersion, branchSnapshot: true }).then((r) => {
     printJson(r)
     process.stderr.write(`\n本机: ${r.resolution.localVersion || '未检测'} | 判定: ${r.resolution.verdict} | 指南: ${r.guides.source}\n`)
     if (checkMode) process.exit(upstreamCheckExit(r.resolution))

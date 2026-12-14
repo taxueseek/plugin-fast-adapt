@@ -6,7 +6,7 @@ import path from 'node:path'
 import { printJson } from './lib/scanner.mjs'
 import { probeEnvironment } from './env-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
-import { findUnknownFlag, usageError } from './lib/usage.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 const trashDir = () => path.join(os.homedir(), '.dsh', '.trash', new Date().toISOString().slice(0, 10))
 
@@ -26,10 +26,9 @@ export function healOverlays({ dryRun = true } = {}) {
 
 if (isMainEntry(import.meta.url)) {
   const USAGE = '用法: node scripts/env-heal.mjs [--apply]'
-  const unknown = findUnknownFlag(process.argv.slice(2), ['--apply', '--help', '-h'])
-  if (unknown) usageError(USAGE, `未知参数「${unknown}」`)
-  if (process.argv.includes('--help') || process.argv.includes('-h')) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
-  const apply = process.argv.includes('--apply'), r = healOverlays({ dryRun: !apply })
+  const { flags, help } = parseCliFlags(process.argv.slice(2), { booleans: ['apply'], usage: USAGE, exitCode: 2 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
+  const apply = Boolean(flags.apply), r = healOverlays({ dryRun: !apply })
   printJson(r)
   process.stderr.write(`\n模式: ${r.mode} | 覆盖层: ${r.findings}（critical ${r.criticalCount}）| 已处理: ${r.moved}\n${r.nextStep}\n`)
 }

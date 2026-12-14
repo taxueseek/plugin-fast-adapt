@@ -151,8 +151,21 @@ test('synthesizeGuidesFromDiff：差分自动转换为虚拟指南，零人工�
   assert.strictEqual(g.version, '0.2.2')
   assert.strictEqual(g.virtual, true)
   assert.strictEqual(g.source, 'types-diff')
-  assert.ok(g.anchors.packages.includes('@deepseek-ai/dsh-core'))
+  assert.deepStrictEqual(g.anchors.packages, [], '只移除符号时不应生成包级锚点，否则 import 同包保留符号会误报 critical')
   assert.ok(g.anchors.members.includes('legacyRun'))
+})
+
+test('synthesizeGuidesFromDiff：移除子路径使用完整子路径锚点，移除整包才用包锚点', () => {
+  const guides = synthesizeGuidesFromDiff({
+    fromVersion: '0.2.1', toVersion: '0.2.2', breakingCount: 2,
+    changes: [
+      { type: 'REMOVED_SUBPATH', package: '@deepseek-ai/dsh-core', subpath: './legacy-api', severity: 'critical', priority: 'P0', description: '子路径移除' },
+      { type: 'REMOVED_PACKAGE', package: '@deepseek-ai/dsh-old', severity: 'critical', priority: 'P0', description: '包移除' },
+    ],
+  })
+  assert.deepStrictEqual(guides[0].anchors.packages, ['@deepseek-ai/dsh-core/legacy-api'])
+  assert.deepStrictEqual(guides[0].anchors.members, [])
+  assert.deepStrictEqual(guides[1].anchors.packages, ['@deepseek-ai/dsh-old'])
 })
 
 test('签名本地缓存存取闭环', () => {
@@ -251,4 +264,32 @@ test('fetchVersionSignatureFromNpm：并发补全 @deepseek-ai/dsh-* 子包签�
   assert.ok(res.signature.packages['@deepseek-ai/dsh-session-store'], '应补全 @deepseek-ai/dsh-session-store 子包签名')
   assert.ok(res.signature.packages['@deepseek-ai/dsh-session-store'].symbols.some((s) => s.name === 'SessionData'), '应提取子包导出符号 SessionData')
   assert.strictEqual(res.subpackageErrors?.length, 1, '单个缺失子包应记入 subpackageErrors 而不中断整体拉取')
+})
+
+test('虚拟指南锚点边界：只删符号不误报保留符号的 import，删子路径只命中该子路径', async () => {
+  const { scanPlugin } = await import('../code-scan.mjs')
+  const dir = tmpPluginDir('typesdiff-anchor-boundary')
+  try {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'vg-boundary', version: '1.0.0', main: 'src/index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' } }))
+    const guides = synthesizeGuidesFromDiff({
+      fromVersion: '0.2.1', toVersion: '0.2.2', breakingCount: 2,
+      changes: [
+        { type: 'REMOVED_SYMBOL', package: '@deepseek-ai/dsh-core', symbol: 'legacyRun', severity: 'high', priority: 'P0', description: '导出符号 legacyRun 已移除' },
+        { type: 'REMOVED_SUBPATH', package: '@deepseek-ai/dsh-subagent', subpath: './legacy-api', severity: 'critical', priority: 'P0', description: '子路径 ./legacy-api 已移除' },
+      ],
+    })
+    // 只 import 包与保留子路径：不应产生任何命中
+    fs.writeFileSync(path.join(dir, 'src', 'index.js'), "import { keepMe } from '@deepseek-ai/dsh-core'\nimport { x } from '@deepseek-ai/dsh-subagent/types'\nexport function apply() { return keepMe(x) }\n")
+    const clean = scanPlugin(dir, guides, { localVersion: '0.2.1', targetVersion: '0.2.2', hostInfo: null, verifyHost: false })
+    assert.strictEqual(clean.findingCount, 0, `保留符号/子路径不应被报：${JSON.stringify(clean.findings)}`)
+
+    // 真调用被移除符号 + import 被移除子路径 → 两类命中都要出现
+    fs.writeFileSync(path.join(dir, 'src', 'index.js'), "import { x } from '@deepseek-ai/dsh-subagent/legacy-api'\nexport function apply() { legacyRun(x) }\n")
+    const hit = scanPlugin(dir, guides, { localVersion: '0.2.1', targetVersion: '0.2.2', hostInfo: null, verifyHost: false })
+    assert.ok(hit.findings.some((f) => f.kind === 'package' && f.symbol === '@deepseek-ai/dsh-subagent/legacy-api' && f.severity === 'critical'), JSON.stringify(hit.findings))
+    assert.ok(hit.findings.some((f) => f.kind === 'member' && f.symbol === 'legacyRun'), JSON.stringify(hit.findings))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

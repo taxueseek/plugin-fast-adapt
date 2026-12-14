@@ -223,3 +223,22 @@ test('quick-smoke：自动调用 Config({}) 填充默认配置后再执行 apply
   const smokeRes = await runQuickSmoke(dir)
   assert.strictEqual(smokeRes.success, true, `导出 Config 函数的插件应拿到默认配置通过冒烟: ${smokeRes.error || ''}`)
 })
+
+test('runGuideSync：本地分支快照优先，npm 元数据失败不阻断显式目标扫描', async () => {
+  const cacheRoot = tmpPluginDir('local-first-guides')
+  const dir = path.join(cacheRoot, 'harness-guides-branch')
+  fs.mkdirSync(path.join(dir, 'docs', 'upgrade-guide', 'v0.3.0-rc.2', 'topic'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'docs', 'upgrade-guide', 'v0.3.0-rc.2', 'topic', 'guide.md'), '# T\n\n## Change\n\nRemoved `@deepseek-ai/dsh-old-x`.\n')
+  fs.writeFileSync(path.join(dir, '.pfa-snapshot.json'), JSON.stringify({ commit: 'abc1234', fetchedAt: Date.now(), branch: 'master' }))
+  const fetcher = async () => { throw new Error('network down') }
+
+  const explicit = await runGuideSync('0.3.0-rc.2', { cacheRoot, targetVersion: '0.3.0-rc.2', branchSnapshot: true, fetcher })
+  assert.strictEqual(explicit.guides.source, 'branch-snapshot')
+  assert.strictEqual(explicit.metadataSource, 'skipped-explicit-target', '显式目标版本不应等待 npm 元数据')
+  assert.ok(explicit.guides.root)
+
+  const noTarget = await runGuideSync('0.3.0-rc.2', { cacheRoot, branchSnapshot: true, fetcher })
+  assert.strictEqual(noTarget.guides.source, 'branch-snapshot', '网络失败但有本地快照时应降级继续而非抛错')
+  assert.strictEqual(noTarget.metadataSource, 'unavailable')
+  assert.ok(noTarget.metadataError.includes('network down'))
+})

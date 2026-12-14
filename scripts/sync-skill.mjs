@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitChildEnv } from './lib/proc-env.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
-import { usageError } from './lib/usage.mjs'
+import { parseCliFlags, usageError } from './lib/usage.mjs'
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SURFACE = ['SKILL.md', 'README.md', 'README.zh-CN.md', 'README.ja.md', 'references', 'scripts', 'sub-skills']
@@ -73,23 +73,17 @@ export function suggestCommitCommand({ srcRoot = TOOL_ROOT, destRoot } = {}) {
 
 if (isMainEntry(import.meta.url)) {
   const USAGE = '用法: node scripts/sync-skill.mjs --dest <下游技能目录> [--check|--dry-run]'
-  const argv = process.argv.slice(2), flags = { dest: null, check: false, dryRun: false }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--help' || a === '-h') { process.stderr.write(`${USAGE}\n`); process.exit(0) }
-    else if (a === '--dest') flags.dest = argv[++i]
-    else if (a === '--check') flags.check = true
-    else if (a === '--dry-run') flags.dryRun = true
-    else usageError(USAGE, `未知参数「${a}」`)
-  }
+  const { flags, help } = parseCliFlags(process.argv.slice(2), { booleans: ['check', 'dry-run'], values: ['dest'], usage: USAGE, exitCode: 2 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
   if (!flags.dest) usageError(USAGE, '缺 --dest')
   if (flags.check) {
     const r = checkSkillSync({ destRoot: flags.dest })
     process.stderr.write(`\n漂移检查: 一致 ${r.same}｜缺失 ${r.missing.length}｜不同 ${r.differing.length} → ${r.clean ? '无漂移' : '有漂移'}\n`)
     process.exit(r.clean ? 0 : 1)
   }
-  const r = syncSkill({ destRoot: flags.dest, dryRun: flags.dryRun })
+  const dryRun = Boolean(flags['dry-run'])
+  const r = syncSkill({ destRoot: flags.dest, dryRun })
   process.stderr.write(`\n${r.dryRun ? '[dry-run] 将写入' : '已写入'} ${r.written.length} 个文件 → ${r.destRoot}\n`)
-  if (!flags.dryRun) { const s = suggestCommitCommand({ destRoot: r.destRoot }); if (s) process.stderr.write(`建议提交:\n  ${s}\n`) }
+  if (!dryRun) { const s = suggestCommitCommand({ destRoot: r.destRoot }); if (s) process.stderr.write(`建议提交:\n  ${s}\n`) }
   process.exit(0)
 }

@@ -4,20 +4,6 @@ export const PEER_ONLY_PACKAGES = [
   '@deepseek-ai/dsh', '@deepseek-ai/cordis', '@deepseek-ai/schemastery', '@deepseek-ai/cosmokit',
 ]
 
-export const VENDOR_RESCOPE_MAP = {
-  cordis: '@deepseek-ai/cordis',
-  cosmokit: '@deepseek-ai/cosmokit',
-  schemastery: '@deepseek-ai/schemastery',
-  '@cordisjs/plugin-loader': '@deepseek-ai/cordis-plugin-loader',
-  '@cordisjs/plugin-include': '@deepseek-ai/cordis-plugin-include',
-  '@cordisjs/plugin-group': '@deepseek-ai/cordis-plugin-group',
-  '@cordisjs/plugin-timer': '@deepseek-ai/cordis-plugin-timer',
-  '@cordisjs/plugin-hmr': '@deepseek-ai/cordis-plugin-hmr',
-  '@cordisjs/plugin-logger-console': '@deepseek-ai/cordis-plugin-logger-console',
-}
-
-export const isHostSuitePackage = (name) => name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')
-
 export function planPeerFix(pkg) {
   const deps = pkg?.dependencies && typeof pkg.dependencies === 'object' ? pkg.dependencies : {}
   const moves = Object.keys(deps).filter((n) => PEER_ONLY_PACKAGES.includes(n)).map((name) => ({

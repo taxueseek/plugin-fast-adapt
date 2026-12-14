@@ -6,7 +6,7 @@ import { isMainEntry } from './lib/main-entry.mjs'
 import { readPackageJson } from './lib/package-json.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-export const SUBCOMMANDS = Object.freeze({ doctor: 'env-doctor.mjs', fleet: 'fleet-sweep.mjs', check: 'run.mjs', fix: 'codemod.mjs', logs: 'run-log.mjs', new: 'scaffold.mjs' })
+export const SUBCOMMANDS = Object.freeze({ doctor: 'env-doctor.mjs', fleet: 'fleet-sweep.mjs', check: 'run.mjs', fix: 'codemod.mjs', logs: 'run-log.mjs', new: 'scaffold.mjs', types: 'types-diff.mjs' })
 
 export function resolveCliCommand(args) {
   if (!Array.isArray(args) || !args.length) return { action: 'help' }
@@ -18,7 +18,7 @@ export function resolveCliCommand(args) {
 }
 
 export function formatHelp(version) {
-  return `plugin-fast-adapt v${version}\n\n用法：\n  plugin-fast-adapt doctor [选项]              整机环境体检\n  plugin-fast-adapt fleet [选项]               全域集群插件巡检看板\n  plugin-fast-adapt check <插件目录> [选项]    单插件全链路编排（支持 --fix [--apply]）\n  plugin-fast-adapt fix <插件目录> [选项]      确定性代码与包面修补（默认 dry-run）\n  plugin-fast-adapt logs [doctor|list|show]    运行日志 × 宿主日志交叉核对与脱敏\n  plugin-fast-adapt new <ns>/<name> [选项]     五形态插件脚手架\n  plugin-fast-adapt <插件目录> [选项]          check 兼容简写\n\n选项：\n  -h, --help      显示帮助\n  -v, --version   显示版本号`
+  return `plugin-fast-adapt v${version}\n\n用法：\n  plugin-fast-adapt doctor [选项]              整机环境体检\n  plugin-fast-adapt fleet [选项]               全域集群插件巡检看板\n  plugin-fast-adapt check <插件目录> [选项]    单插件全链路编排（支持 --fix [--apply]）\n  plugin-fast-adapt fix <插件目录> [选项]      确定性代码与包面修补（默认 dry-run）\n  plugin-fast-adapt logs [doctor|list|show]    运行日志 × 宿主日志交叉核对与脱敏\n  plugin-fast-adapt new <ns>/<name> [选项]     五形态插件脚手架\n  plugin-fast-adapt types [选项]               宿主类型签名差分与虚拟指南合成\n  plugin-fast-adapt <插件目录> [选项]          check 兼容简写\n\n选项：\n  -h, --help      显示帮助\n  -v, --version   显示版本号`
 }
 
 if (isMainEntry(import.meta.url)) {

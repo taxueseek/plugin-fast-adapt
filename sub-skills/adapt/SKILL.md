@@ -10,10 +10,10 @@ description: plugin-fast-adapt 的升级适配车道。查 DeepSeek 官方最新
 ## 推荐一键编排（一步完成 8 阶段）
 
 ```sh
-node scripts/run.mjs <插件目录> [--compact] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--check-upstream] [--real-smoke] [--run-tests] [--strict]
+node scripts/run.mjs <插件目录> [--compact] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--check-upstream] [--fix [--apply]] [--real-smoke] [--run-tests] [--strict]
 ```
 
-串联：环境探测 → 定版 → 分支指南快照 → 签名差分（doc-gap）→ 破坏性扫描 → 五维体检 → 进程内冒烟 → typecheck → 写本地日志。三元版本一致且源码未改时毫秒级账本直通（`--force` 强制全量）。退出码：`0` 干净、`2` 有 critical/high 或构建/真冷启动失败（`--strict` 下覆盖不全亦退 `2`）。
+串联：环境探测 → 定版 → 分支指南快照 → 签名差分（doc-gap）→ 破坏性扫描 → 五维体检 → 默认 `fixPlan`（dry-run）→ 进程内冒烟 → typecheck → 写本地日志。客户端插件（`dsh.client`）自动附带 `cuaVerifyPlan`；`--fix --apply` 才先备份再落盘。三元版本一致且源码未改时毫秒级账本直通（`--force` 强制全量）。退出码：`0` 干净、`2` 有 critical/high 或构建/真冷启动失败（`--strict` 下覆盖不全亦退 `2`）。
 
 ## 按需单步脚本
 
@@ -21,7 +21,8 @@ node scripts/run.mjs <插件目录> [--compact] [--target <版本>] [--from <版
 node scripts/env-doctor.mjs <插件目录> --brief                              # 查宿主版本/peer窗口/幽灵宿主/tsconfig假绿
 node scripts/guide-sync.mjs <本机版本> [--target <终点> --clone | --check]   # 判官方通道位置/拉指南快照/盯哨(exit 1=有新版)
 node scripts/code-scan.mjs <插件目录> <guide-root> [本机版本] [目标版本]     # 词法级扫描（package=critical/member=high/code=medium）
-node scripts/seams.mjs <包名或符号> [--guide <guide-root>] [--host <版本>]   # 指南 × 接缝表 × 宿主实测双源结论
+node scripts/seams.mjs <包名或符号> [--guide <guide-root>] [--host <版本>]   # 指南 × 接缝表 × 宿主实测双源结论（--host 只选指南版本，实测按本机宿主并披露边界）
+node scripts/types-diff.mjs --from <旧> --to <新> [--synth] [--json]         # 宿主类型签名差分与虚拟指南合成（精准到包/子路径/符号）
 node scripts/quick-smoke.mjs <插件目录>                                     # 纯内存秒验（通过≠宿主兼容）
 node scripts/plugin-audit.mjs <插件目录> [--guide <root> <from> <to>] [--compact] [--peer-patch]
 node scripts/standards-scan.mjs <插件目录> [--rules]                        # 9 条机械可判的常设规则（出处 docs/defensive-patterns/）
@@ -32,5 +33,6 @@ node scripts/run-log.mjs list|show|sanitize|doctor                          # �
 ## 读结论要点
 
 - **先看 `scan.coverage.complete`**：`false` 或 `guidesConsidered=0` 是未知而非干净；`guides.frozen` 表示来自冻结 tag 快照。
-- **宿主实测优先**：`package` 命中若在目标宿主仍存在会降级为 `info`；同名 `member` 命中须看 `evidence` 原文排除撞车。
+- **宿主实测优先**：`package` 命中若在目标宿主仍存在会降级为 `info`（子路径锚点按 `exports` 实测）；同名 `member` 命中须看 `evidence` 原文排除撞车。
+- **缓存与失效**：指南解析本地快照优先（显式目标不查 npm，网络失败不阻断）；fleet/指南索引按递归内容指纹失效并在报告披露缓存命中与失效统计。
 - **老版本插件（早于 v0.1.7-rc.2）**：`guidesConsidered=0` 时转 [老插件迁移 SOP](../../references/legacy-migration-sop.md)；冒烟边界见 [造插件车道](../build/SKILL.md)。

@@ -7,7 +7,7 @@ import { printJson } from './lib/scanner.mjs'
 import { DEFAULT_CRASH_DIR, CRASH_REPORT_NAME, listCrashReports, parseCrashReport } from './lib/desktop-app.mjs'
 import { LOG_DOCTOR_VERDICT } from './lib/run-states.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
-import { usageError } from './lib/usage.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 export const DEFAULT_LOGS_DIR = path.join(os.homedir(), '.dsh', 'logs')
 
@@ -234,18 +234,15 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
 
 if (isMainEntry(import.meta.url)) {
   const USAGE = '用法: node scripts/log-doctor.mjs [--logs <目录>] [--limit N] [--pattern <正则>] [--crash-dir <目录>] [--all-history]'
-  const argv = process.argv.slice(2), flags = { limit: 5, pattern: null, logs: DEFAULT_LOGS_DIR, crashDir: DEFAULT_CRASH_DIR, allHistory: false }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--help' || a === '-h') { process.stderr.write(`${USAGE}\n`); process.exit(0) }
-    else if (a === '--logs') flags.logs = argv[++i]
-    else if (a === '--limit') flags.limit = Number(argv[++i]) || 5
-    else if (a === '--pattern') flags.pattern = argv[++i]
-    else if (a === '--crash-dir') flags.crashDir = argv[++i]
-    else if (a === '--all-history') flags.allHistory = true
-    else if (a.startsWith('--')) usageError(USAGE, `未知参数「${a}」`)
-  }
-  const report = diagnoseLogs({ logsDir: flags.logs, limit: flags.limit, pattern: flags.pattern, crashDir: flags.crashDir, allHistory: flags.allHistory })
+  const { flags, help } = parseCliFlags(process.argv.slice(2), { booleans: ['all-history'], values: ['logs', 'limit', 'pattern', 'crash-dir'], usage: USAGE, exitCode: 2 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
+  const report = diagnoseLogs({
+    logsDir: flags.logs || DEFAULT_LOGS_DIR,
+    limit: Number(flags.limit) || 5,
+    pattern: flags.pattern || null,
+    crashDir: flags['crash-dir'] || DEFAULT_CRASH_DIR,
+    allHistory: Boolean(flags['all-history']),
+  })
   printJson(report)
   process.stderr.write(`\n日志目录: ${report.logsDir}（扫 ${report.scanned} 份）\n结论: ${report.verdict}\n`)
   for (const run of report.runs) {

@@ -3,10 +3,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { printJson, isPluginForm, resolveEntryFile, pickExistingEntry } from './lib/scanner.mjs'
+import { printJson, isPluginForm } from './lib/scanner.mjs'
 import { probeEnvironment } from './env-doctor.mjs'
 import { auditPlugin, peerPatchFor, compatPatchFor } from './plugin-audit.mjs'
-import { readPackageJson, readPackageJsonStrict, probePackageJson } from './lib/package-json.mjs'
+import { checkBuild, cuaVerifyPlanFor } from './lib/engine.mjs'
+import { readPackageJson, readPackageJsonStrict } from './lib/package-json.mjs'
 import { NO_BACKUP, backupBeforeWrite } from './lib/backup.mjs'
 import { diagnoseLogs } from './log-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
@@ -15,12 +16,13 @@ import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
 import { cacheRoot } from './lib/cache-root.mjs'
 import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
-import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
+import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
+import { dirFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
 
 const FLEET_USAGE = [
   '用法: node scripts/fleet-sweep.mjs [目录...] [选项]',
   '  --installed | --workspace | --profile <名> | --dedupe | --web | --app/--desktop',
-  '  --running | --disabled | --adapt | --apply-compat | --include-official',
+  '  --running | --disabled | --apply-compat | --include-official',
   '  --pr-ready | --offline | --json | --strict | --target <版本>',
 ].join('\n')
 
@@ -28,12 +30,12 @@ const WORKSPACE_SKIP_DIRS = new Set(['node_modules', 'tmp', 'temp', 'fixtures', 
 const realpathOf = (p) => { try { return fs.realpathSync(p) } catch { return p } }
 
 function parseArgs(argv) {
-  const dirs = [], f = { installed: false, workspaceOnly: false, json: false, strict: false, target: null, profile: null, dedupe: false, filterWeb: false, filterApp: false, filterRunning: false, filterDisabled: false, adapt: false, applyCompat: false, includeOfficial: false, prReady: false, offline: false }
-  const boolMap = { '--installed': 'installed', '--workspace': 'workspaceOnly', '--web': 'filterWeb', '--app': 'filterApp', '--desktop': 'filterApp', '--running': 'filterRunning', '--disabled': 'filterDisabled', '--adapt': 'adapt', '--include-official': 'includeOfficial', '--pr-ready': 'prReady', '--offline': 'offline', '--dedupe': 'dedupe', '--json': 'json', '--strict': 'strict' }
+  const dirs = [], f = { installed: false, workspaceOnly: false, json: false, strict: false, target: null, profile: null, dedupe: false, filterWeb: false, filterApp: false, filterRunning: false, filterDisabled: false, applyCompat: false, includeOfficial: false, prReady: false, offline: false }
+  const boolMap = { '--installed': 'installed', '--workspace': 'workspaceOnly', '--web': 'filterWeb', '--app': 'filterApp', '--desktop': 'filterApp', '--running': 'filterRunning', '--disabled': 'filterDisabled', '--include-official': 'includeOfficial', '--pr-ready': 'prReady', '--offline': 'offline', '--dedupe': 'dedupe', '--json': 'json', '--strict': 'strict' }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--help' || a === '-h') { process.stdout.write(`${FLEET_USAGE}\n`); process.exit(0) }
-    else if (a === '--apply-compat') { f.adapt = f.applyCompat = true }
+    else if (a === '--apply-compat') { f.applyCompat = true }
     else if (a === '--target') f.target = argv[++i] ?? null
     else if (a === '--profile') f.profile = argv[++i] ?? null
     else if (boolMap[a]) f[boolMap[a]] = true
@@ -43,18 +45,7 @@ function parseArgs(argv) {
   return { dirs, ...f }
 }
 
-export { discoverWorkspacePlugins as discoverPlugins, inspectPluginItem as inspectPlugin }
-
-export function checkBuild(pluginRoot) {
-  const probe = probePackageJson(pluginRoot)
-  if (probe.status === PKG_PROBE_STATUS.MISSING) return { ok: true, status: BUILD_STATUS.NOT_APPLICABLE }
-  if (probe.status === PKG_PROBE_STATUS.CORRUPT) return { ok: false, status: BUILD_STATUS.CORRUPTED, reason: `package.json 解析失败${probe.bom ? '（文件带 UTF-8 BOM）' : ''}: ${probe.error}` }
-  if (!fs.existsSync(path.join(pluginRoot, 'tsconfig.json')) && !fs.existsSync(path.join(pluginRoot, 'src'))) return { ok: true, status: BUILD_STATUS.OK }
-  const entryRel = pickExistingEntry(pluginRoot, probe.pkg, resolveEntryFile(probe.pkg))
-  return fs.existsSync(path.resolve(pluginRoot, entryRel))
-    ? { ok: true, status: BUILD_STATUS.OK, entryRel }
-    : { ok: false, status: BUILD_STATUS.UNBUILT, entryRel, reason: `产物缺失: ${entryRel}` }
-}
+export { discoverWorkspacePlugins as discoverPlugins, inspectPluginItem as inspectPlugin, checkBuild }
 
 export function discoverWorkspacePlugins(roots = [process.cwd()]) {
   const cands = new Set()
@@ -291,50 +282,40 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
     }
   }
 
+  const cuaVerify = dir ? cuaVerifyPlanFor(pkg, envData, item.profile) : null
   return {
     ...item, name: pkg.name || item.name, version: pkg.version || '0.0.0', targetVersion: effectiveTarget,
     buildStatus: build.status, score: audit.overallScore, status: healthStatus, healthStatus,
     criticalCount, highCount, mediumCount, issues, findingsCount: findings.length,
     peerPatch: audit.peerPatch || [], compatPatch: audit.compatPatch || [],
+    ...(cuaVerify ? { cuaVerifyPlan: cuaVerify } : {}),
+    ...(cached?.cached ? { auditCached: true } : {}),
     ...(audit.unloadResidual ? { unloadResidual: true } : {}), ...(audit.hostBundled ? { hostBundled: true } : {}), ...(appliedPatches ? { appliedPatches } : {}),
   }
 }
 
-function dirFingerprint(dir) {
-  if (!dir) return null
-  const parts = []
-  for (const rel of ['package.json', 'cordis.patch.yml', 'src', 'lib', 'dist', 'client', 'web', 'ui']) {
-    try {
-      const st = fs.statSync(path.join(dir, rel))
-      parts.push(`${rel}:${Math.trunc(st.mtimeMs)}:${st.size}`)
-    } catch {}
-  }
-  return parts.join('|')
-}
-
 function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = null } = {}) {
-  const mem = new Map()
-  if (process.env.DSH_PFA_NO_CACHE === '1') return { get: (k) => mem.get(k), set: (k, v) => mem.set(k, v), flush() {} }
-  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v1.json')
+  const mem = new Map(), stats = { hits: 0, misses: 0, invalidated: 0 }
+  if (process.env.DSH_PFA_NO_CACHE === '1') return { get: (k) => mem.get(k), set: (k, v) => mem.set(k, v), flush() {}, stats: { ...stats, disabled: true } }
+  // v2：旧 v1 条目用顶层目录 mtime 指纹，已确认会假绿，不复用。
+  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v2.json')
   const envStamp = `${toolStamp().tool?.version || '0'}\0${hostVersion || ''}\0${desktopHostVersion || ''}`
   let disk = { envStamp, entries: {} }, dirty = false
-  try {
-    if (fs.existsSync(cacheFile)) {
-      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))
-      if (parsed?.envStamp === envStamp && parsed.entries && typeof parsed.entries === 'object') disk = parsed
-    }
-  } catch {}
+  const parsed = readJsonSafe(cacheFile)
+  if (parsed?.envStamp === envStamp && parsed.entries && typeof parsed.entries === 'object') disk = parsed
   const dirFromKey = (k) => (k && !k.startsWith('pkg:') ? k.split('\0')[0] : null)
   const slimAudit = (a) => a && ({ overallScore: a.overallScore, scores: a.scores, findings: a.findings, peerPatch: a.peerPatch, compatPatch: a.compatPatch, ...(a.unloadResidual ? { unloadResidual: true } : {}), ...(a.hostBundled ? { hostBundled: true } : {}) })
   return {
+    stats,
     get(k) {
-      if (mem.has(k)) return mem.get(k)
+      if (mem.has(k)) { stats.hits++; return mem.get(k) }
       const dir = dirFromKey(k)
       const rec = dir ? disk.entries[k] : null
-      if (!rec) return undefined
-      if (rec.fp !== dirFingerprint(dir)) { delete disk.entries[k]; dirty = true; return undefined }
-      const val = { build: rec.build, audit: rec.audit }
+      if (!rec) { stats.misses++; return undefined }
+      if (rec.fp !== dirFingerprint(dir)) { delete disk.entries[k]; dirty = true; stats.invalidated++; return undefined }
+      const val = { build: rec.build, audit: rec.audit, cached: true }
       mem.set(k, val)
+      stats.hits++
       return val
     },
     set(k, v) {
@@ -351,8 +332,7 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
       try {
         const keys = Object.keys(disk.entries)
         if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete disk.entries[k]
-        fs.mkdirSync(path.dirname(cacheFile), { recursive: true })
-        fs.writeFileSync(cacheFile, JSON.stringify(disk), 'utf8')
+        writeJsonAtomic(cacheFile, disk)
       } catch {}
     },
   }
@@ -429,6 +409,9 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     total, healthy, warning, broken, hostVersion: hostInfo?.version || null, targetVersion: targetVer,
     desktopHostVersion: envData?.desktopApp?.hostVersion || null, targetVersionByPlatform: { app: envData?.desktopApp?.hostVersion || targetVer, web: targetVer },
     activeHostProcesses: (envData.runningProcesses || []).length,
+    cuaReadiness: envData?.cua?.verdict || 'unknown',
+    cua: envData?.cua ? { verdict: envData.cua.verdict, supportedOs: envData.cua.supportedOs, hostReady: envData.cua.hostReady, uiCuaEnabled: envData.cua.uiCuaEnabled, cuaMcpProfile: envData.cua.cuaMcpProfile } : null,
+    cache: auditCache.stats || null,
     byPlatform: { webCount: byPlatform.web.length, appCount: byPlatform.app.length, coreCount: byPlatform.core.length },
     byState: { runningCount: byState.running.length, enabledCount: byState.enabled.length, disabledCount: byState.disabled.length, workspaceCount: byState.workspace.length },
     plugins: items,

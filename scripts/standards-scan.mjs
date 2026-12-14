@@ -7,20 +7,14 @@ import { findSourceFiles, pickScanRoots } from './code-scan.mjs'
 import { printJson } from './lib/scanner.mjs'
 import { probePackageJson } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
+
+const USAGE = '用法: node scripts/standards-scan.mjs <插件目录> [--json] [--compact] [--rule <id>] | --rules'
 
 function parseArgs(argv) {
-  const out = { dir: null, json: false, compact: false, rules: false, focusRule: null }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--json') out.json = true
-    else if (a === '--compact') out.compact = true
-    else if (a === '--rules') out.rules = true
-    else if (a === '--rule') out.focusRule = argv[++i] || null
-    else if (a === '--help' || a === '-h') { process.stderr.write('用法: node scripts/standards-scan.mjs <插件目录> [--json] [--compact] [--rule <id>] | --rules\n'); process.exit(0) }
-    else if (a.startsWith('--')) { process.stderr.write(`未知参数「${a}」\n用法: node scripts/standards-scan.mjs <插件目录> [--json] [--compact] [--rule <id>] | --rules\n`); process.exit(1) }
-    else if (!out.dir) out.dir = a
-  }
-  return out
+  const { flags, positional, help } = parseCliFlags(argv, { booleans: ['json', 'compact', 'rules'], values: ['rule'], usage: USAGE, exitCode: 1 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
+  return { dir: positional[0] || null, json: Boolean(flags.json), compact: Boolean(flags.compact), rules: Boolean(flags.rules), focusRule: flags.rule || null }
 }
 
 export function readPluginSources(dir, { extraRoots = null } = {}) {

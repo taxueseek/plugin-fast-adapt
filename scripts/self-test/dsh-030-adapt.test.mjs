@@ -438,3 +438,21 @@ test('guide-parser：预编译指南索引缓存命中且目录变更自动失�
   assert.deepStrictEqual(listGuideVersions(gRoot), ['v0.3.0-rc.1', 'v0.3.0-rc.2'])
   assert.strictEqual(loadGuides(gRoot, 'v0.3.0-rc.2')[0].anchors.members[0], 'ctx.agents.register')
 })
+
+test('run.mjs：客户端插件自动附带 CUA 验收单，默认产出 fixPlan（dry-run 不改盘）', () => {
+  const dir = mkTmp('auto-cua-fixplan')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    name: 'client-auto-cua', version: '0.1.0', type: 'module', main: './index.js',
+    dsh: { client: { platform: 'web', inject: [] } },
+    dependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' },
+  }, null, 2))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const name = "client-auto-cua"\nexport function apply() {}\n')
+  const runScript = path.resolve(import.meta.dirname, '../run.mjs')
+  const out = JSON.parse(execFileSync(process.execPath, [runScript, dir, '--offline', '--no-smoke', '--no-typecheck', '--no-log', '--target', '0.3.0-rc.2'], { encoding: 'utf8' }))
+  assert.ok(out.cuaVerifyPlan && out.cuaVerifyPlan.mcp === 'dsh --profile cua-mcp', '客户端插件无需 --cua-plan 即自动附带验收单')
+  assert.ok(out.fixPlan && out.fixPlan.moves === 1, '默认产出修补计划')
+  assert.strictEqual(out.fixPlan.mode, 'dry-run')
+  assert.strictEqual(out.fix, undefined, '未传 --fix 时只给 fixPlan，不生成 fix 动作结果')
+  assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).dependencies['@deepseek-ai/dsh'], 'dry-run 不得修改 package.json')
+  fs.rmSync(dir, { recursive: true, force: true })
+})

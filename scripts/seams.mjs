@@ -165,9 +165,17 @@ if (isMainEntry(import.meta.url)) {
     else { process.stderr.write(`查询词只要一个\n${USAGE}\n`); process.exit(2) }
   }
   if (!flags.query) { process.stderr.write(`${USAGE}\n`); process.exit(2) }
-  const rootInfo = flags.guide ? { root: flags.guide, source: '--guide' } : resolveGuideRoot({ hostVersion: flags.host || findGlobalDsh()?.version || null })
-  const report = querySeams(flags.query, { guideRoot: rootInfo.root })
+  const installedHost = findGlobalDsh()
+  const normVer = (v) => String(v || '').replace(/^v/, '')
+  const rootInfo = flags.guide ? { root: flags.guide, source: '--guide' } : resolveGuideRoot({ hostVersion: flags.host || installedHost?.version || null })
+  // --host 只决定指南版本选择；宿主物理实测始终查本机（或 DSH_HOST_PATH 指向的宿主）。
+  // 显式目标与本机版本不一致时如实披露边界，不让人误以为查的是目标宿主。
+  const report = querySeams(flags.query, { guideRoot: rootInfo.root, hostInfo: installedHost })
   report.guideRoot = { ...rootInfo, versions: rootInfo.root ? listGuideVersions(rootInfo.root).length : 0 }
+  if (flags.host) report.requestedHost = flags.host
+  if (flags.host && installedHost?.version && normVer(flags.host) !== normVer(installedHost.version)) {
+    report.hostCaveat = `--host ${flags.host} 仅用于指南版本选择；宿主实测按本机安装的 ${installedHost.version}（如需实测其他宿主，用 DSH_HOST_PATH 指向它）`
+  }
   printJson(report)
-  process.stderr.write(`\n接缝: ${flags.query} | 宿主: ${report.hostEvidence.status} | 结论: ${report.conclusion.text}\n`)
+  process.stderr.write(`\n接缝: ${flags.query} | 宿主: ${report.hostEvidence.status}${report.hostCaveat ? `（${report.hostCaveat}）` : ''} | 结论: ${report.conclusion.text}\n`)
 }

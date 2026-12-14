@@ -8,9 +8,9 @@ export { findSourceFiles, pickScanRoots }
 import { loadGuides, listGuideVersions } from './lib/guide-parser.mjs'
 import { loadSynthesizedGuides } from './lib/types-diff.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
-import { packageOnHost } from './lib/host-scope.mjs'
+import { packageOnHost, resolvePackageSubpathOnHost } from './lib/host-scope.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
-import { findUnknownFlag, usageError } from './lib/usage.mjs'
+import { parseCliFlags, usageError } from './lib/usage.mjs'
 
 const SEVERITY_BY_KIND = { package: 'critical', member: 'high', code: 'medium' }
 const KIND_ORDER = { package: 0, member: 1, code: 2 }
@@ -59,6 +59,20 @@ export function verifyPackagesAgainstHost(findings, hostInfo = null) {
     if (f.kind !== 'package') return f
     const pkg = packageBase(f.symbol)
     checked++
+    // 子路径锚点（@scope/pkg/legacy-api）：只要包在就能通过旧判据降级为 info，
+    // 必须按 exports 实测子路径是否存在。
+    if (f.symbol !== pkg) {
+      const sub = resolvePackageSubpathOnHost(f.symbol, hostInfo)
+      if (sub.status === 'present') {
+        downgraded++
+        return { ...f, severity: 'info', verified: 'present', checkedWhere: sub.checkedWhere, verificationNote: `实测：子路径 ${f.symbol} 在目标宿主仍可解析（${sub.checkedWhere}）。` }
+      }
+      return {
+        ...f, verified: sub.status,
+        ...(sub.checkedWhere ? { checkedWhere: sub.checkedWhere } : {}),
+        ...(sub.status === 'absent' ? { verificationNote: `实测：${f.symbol} 在目标宿主不可用（${sub.reason === 'subpath-not-exported' ? '未在 package.json#exports 公开' : '不存在'}）。` } : {}),
+      }
+    }
     const { status, checkedWhere } = packageOnHost(pkg, hostInfo)
     if (status === 'present') {
       downgraded++
@@ -147,12 +161,10 @@ export function scanPluginFromGuideRoot(pluginDir, guideRoot, options = {}) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  const USAGE = '用法: node code-scan.mjs <plugin-dir> <guide-root> [local-version] [target-version] [synthesized-dir]'
-  const argv = process.argv.slice(2)
-  if (argv.includes('--help') || argv.includes('-h')) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
-  const unknown = findUnknownFlag(argv, [])
-  if (unknown) usageError(USAGE, `未知参数「${unknown}」`)
-  const [pluginDir = process.cwd(), guideRoot, localVersion = null, targetVersion = null, synthesizedDir = null] = argv
+  const USAGE = '用法: node scripts/code-scan.mjs <plugin-dir> <guide-root> [local-version] [target-version] [synthesized-dir]'
+  const { positional, help } = parseCliFlags(process.argv.slice(2), { usage: USAGE, exitCode: 2 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
+  const [pluginDir = process.cwd(), guideRoot, localVersion = null, targetVersion = null, synthesizedDir = null] = positional
   if (!guideRoot || !fs.existsSync(guideRoot)) usageError(USAGE, guideRoot ? `指南目录不存在: ${guideRoot}` : '缺 <guide-root>')
   const r = scanPluginFromGuideRoot(pluginDir, guideRoot, { localVersion, targetVersion, synthesizedDir })
   printJson(r)

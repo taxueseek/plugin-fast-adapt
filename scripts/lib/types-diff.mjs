@@ -108,19 +108,35 @@ export function diffTypeSignatures(baseSig, targetSig) {
 
 export function synthesizeGuidesFromDiff(diff) {
   const version = diff.toVersion
-  return diff.changes.map((ch, i) => ({
-    version,
-    topic: `types-diff-${ch.package.replace(/[@/]/g, '-')}-${ch.symbol || (ch.subpath ? ch.subpath.replace(/[./]/g, '') : 'pkg')}`,
-    guideFile: `types-diff/${version}.json#${i + 1}`,
-    titleLine: i + 1,
-    title: ch.description,
-    description: ch.description,
-    change: ch.description,
-    migration: `在版本 ${version} 中，${ch.package}${ch.symbol ? `.${ch.symbol}` : ''} 已不再导出。请检查调用点并迁移至新符号。`,
-    anchors: { packages: [ch.package], members: ch.symbol ? [ch.symbol] : [], codes: [] },
-    virtual: true,
-    source: 'types-diff',
-  }))
+  return diff.changes.map((ch, i) => {
+    const isPackage = ch.type === 'REMOVED_PACKAGE'
+    const isSubpath = ch.type === 'REMOVED_SUBPATH' && ch.subpath
+    const isSymbol = ch.type === 'REMOVED_SYMBOL' && ch.symbol
+    // 锚点必须与变更粒度对齐：只移除一个符号/子路径时把包名放进 packages，
+    // 会让任何 import 该包保留符号的插件都被报成 critical 级「包已移除」（2026-12-14 实测误报）。
+    const subSpec = isSubpath ? `${ch.package}${ch.subpath.replace(/^\.(?=\/)/, '')}` : null
+    return {
+      version,
+      topic: `types-diff-${ch.package.replace(/[@/]/g, '-')}-${ch.symbol || (ch.subpath ? ch.subpath.replace(/[./]/g, '') : 'pkg')}`,
+      guideFile: `types-diff/${version}.json#${i + 1}`,
+      titleLine: i + 1,
+      title: ch.description,
+      description: ch.description,
+      change: ch.description,
+      migration: isSymbol
+        ? `在版本 ${version} 中，${ch.package} 不再导出符号「${ch.symbol}」。请检查调用点并迁移至新符号。`
+        : isSubpath
+          ? `在版本 ${version} 中，${ch.package} 不再导出子路径「${ch.subpath}」。请改用公开导出子路径。`
+          : `在版本 ${version} 中，${ch.package} 已不再提供。请移除该包引用并迁移至替代包。`,
+      anchors: {
+        packages: isPackage ? [ch.package] : isSubpath ? [subSpec] : [],
+        members: isSymbol ? [ch.symbol] : [],
+        codes: [],
+      },
+      virtual: true,
+      source: 'types-diff',
+    }
+  })
 }
 
 export function saveCachedSignature(version, signature) {

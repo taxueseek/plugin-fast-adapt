@@ -4,9 +4,9 @@
 
 **宿主一升级，插件就报错？30 秒帮你查清原因并修好。**
 
-`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 373 项自检，支持命令行与 AI Agent Skill 两种用法。
+`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 378 项自检，支持命令行与 AI Agent Skill 两种用法。
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-373项断言-brightgreen.svg)](#依赖与自检)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-378项断言-brightgreen.svg)](#依赖与自检)
 
 [English](README.md) | 简体中文 | [日本語](README.ja.md) · 最新实机验证：**DSH `0.3.0-rc.2`**（latest/next 通道；官方指南覆盖至 `0.3.0-rc.2`，共 25 个版本）· [安全姿态](#安全姿态)
 
@@ -74,7 +74,7 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 | 升级后隐性故障 | 肉眼翻日志、手删残留包 | `doctor` 自动取证 `ghostHost`（旧进程）与 `falseGreen`（tsconfig 假绿），`env-heal` 安全移入 `.trash/` |
 | 多插件 / 桌面端治理 | 逐个目录手工排查 | `fleet` 一键扫描 Web / Desktop（`app.asar`）/ 活跃进程与工作区，支持 `--apply-compat` 与 `--pr-ready` |
 | 从零写新插件 | 抄模板、猜命名与挂载规则 | `new` 一条命令生成五形态可运行插件，真基类装载校验 + `write-gate` 出「出生证」 |
-| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**373 项自检**离线全绿 |
+| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**378 项自检**离线全绿 |
 
 ## 四条车道
 
@@ -112,7 +112,8 @@ ln -s <repo>/sub-skills/review   ~/.agents/skills/dsh-plugin-review
 一条命令跑完全链（推荐），每次运行自动写本地日志并更新三元版本账本：
 
 ```sh
-node scripts/run.mjs <插件目录>          # 环境→定版→指南→扫描→构建核验→体检→冒烟→typecheck
+node scripts/run.mjs <插件目录>          # 环境→定版→指南→扫描→构建核验→体检→默认 fixPlan→冒烟→typecheck
+node scripts/run.mjs <插件目录> --fix --apply   # 机械修补（先备份再落盘；不加 --apply 只预览）
 node scripts/run.mjs <插件目录> --check-upstream # 显式核对上游官方 npm 与最新 tag
 node scripts/run.mjs <插件目录> --real-smoke   # 再补一档：干净 profile 真装真启（桥接原仓库 verify-runtime）
 node scripts/run.mjs <插件目录> --offline      # 跳过取官方源（不读 npm、不 clone），只跑本地全流程
@@ -236,7 +237,7 @@ node scripts/write-gate.mjs <插件目录>   # 出生证：硬门禁自动判，
 自检：
 
 ```sh
-npm test   # node scripts/self-test.mjs，373 项断言
+npm test   # node scripts/self-test.mjs，378 项断言
 ```
 
 开发者建议启用提交前门禁（一次性）：`git config core.hooksPath .githooks`——commit 时自动跑自检，改完真源忘了 sync-skill 在这一刻被拦。加减测试用例后跑 `npm run docs:sync`，把断言数写回 SKILL.md 与三份 README（这个数字只由它写）。
@@ -249,8 +250,8 @@ npm test   # node scripts/self-test.mjs，373 项断言
 
 | 脚本 | 职责 |
 | --- | --- |
-| `scripts/cli.mjs` | npm CLI 入口（`npx plugin-fast-adapt doctor\|fleet\|check\|new`），兼容 `<插件目录>` 转发到 run.mjs |
-| `scripts/run.mjs` | 一键编排全流程（环境→定版→指南→扫描→体检→冒烟→typecheck），出统一报告并写本地运行日志；支持 `dshReleases` 兼容窗口推导、`--profile <web\|desktop>` 宿主锚定、纯 JS 插件 `check`/`typecheck` 与 `--run-tests` 单测、`--strict` 与 `--real-smoke` 真冷启动档 |
+| `scripts/cli.mjs` | npm CLI 入口（`npx plugin-fast-adapt doctor\|fleet\|check\|new\|types`），兼容 `<插件目录>` 转发到 run.mjs |
+| `scripts/run.mjs` | 一键编排全流程外壳（共享内核见 `scripts/lib/engine.mjs`）：环境→定版→指南→扫描→体检→默认 `fixPlan`→冒烟→typecheck，出统一报告并写本地运行日志；客户端插件自动附带 `cuaVerifyPlan`；支持 `dshReleases` 兼容窗口推导、`--profile <web\|desktop>` 宿主锚定、纯 JS 插件 `check`/`typecheck` 与 `--run-tests` 单测、`--fix [--apply]`、`--strict` 与 `--real-smoke` 真冷启动档 |
 | `scripts/run-log.mjs` | 运行日志查看（list/show）、交叉核对（doctor：运行日志×宿主启动日志）与脱敏导出（sanitize）；`list` 也列出单独跑的体检/环境探测/巡检记录（带标签，不参与账本直通与 doctor） |
 | `scripts/seams.mjs` | 接缝查询：一个包名/API 符号在官方指南锚点表与本机宿主里的双源结论；无显式指南根时优先默认分支受管快照 |
 | `scripts/scaffold.mjs` | 从零造插件：一条命令生成五形态可运行插件（package.json 不变量＋完整形态入口＋挂载层＋命名投影），生成即验证 |
@@ -266,11 +267,13 @@ npm test   # node scripts/self-test.mjs，373 项断言
 | `scripts/codemod.mjs` | 确定性代码与包面自动修补（Loader 入口导出面、peer 依赖、顶层 await）；默认 dry-run，`--apply` 才落盘并备份 |
 | `scripts/types-diff.mjs` | 宿主 .d.ts 与导出面差分，按基线版本合成虚拟指南落盘 |
 | `scripts/fix-peer-deps.mjs` | 批量把宿主核心包从 dependencies 挪进 peerDependencies（`--installed` 自动过滤核心库与非插件传递依赖）；默认 dry-run，`--apply` 才落盘并备份 |
-| `scripts/fleet-sweep.mjs` | 集群批量治理与巡检，输出矩阵看板与 JSON 报告；自动排除 `tmp/` 与 `fixtures/`，支持 `--profile` 按环境筛选与 `--dedupe` 真实目录去重；`--apply-compat` 批量写账本前先备份，`--pr-ready` 筛出可安全提 PR 的插件（APP 按 `app.asar` 捆绑包判定） |
+| `scripts/fleet-sweep.mjs` | 集群批量治理与巡检，输出矩阵看板与 JSON 报告；自动排除 `tmp/` 与 `fixtures/`，支持 `--profile` 按环境筛选与 `--dedupe` 真实目录去重；持久审计缓存按递归内容指纹失效并在摘要披露命中/失效统计与 CUA 就绪度；`--apply-compat` 批量写账本前先备份，`--pr-ready` 筛出可安全提 PR 的插件（APP 按 `app.asar` 捆绑包判定） |
 | `scripts/log-doctor.mjs` | 一键解析 `~/.dsh/logs/` 的宿主故障（startup 头部/失败插件/等待服务/信号汇总） |
 | `scripts/sync-skill.mjs` | 把技能面同步到下游技能目录，`--check` 查漂移 |
 | `scripts/sync-doc-count.mjs` | 把自检断言数写进 SKILL.md 与三份 README（`npm run docs:sync`），断言数的唯一写入口 |
 | `scripts/self-test.mjs` | 自检 |
+| `scripts/lib/engine.mjs` | 共享编排内核：run / fleet / write-gate / 原生插件工具共用环境、窗口、指南、类型差分、快照、扫描、体检、fixPlan 与 CUA 验收单逻辑 |
+| `scripts/lib/fingerprint.mjs` | 目录递归内容指纹（路径 + mtime + size）与原子 JSON 写入，缓存失效唯一真源 |
 | `scripts/lib/scanner.mjs` | 词法扫描器、版本比较与 semver 范围判定（零依赖） |
 | `scripts/lib/guide-parser.mjs` | 官方指南解析与锚点抽取（含移除动词语义门） |
 | `scripts/lib/runlog.mjs` | 运行日志写入、索引与脱敏 |
@@ -294,7 +297,7 @@ npm test   # node scripts/self-test.mjs，373 项断言
 - 自动改插件代码只限判据纯机械的三类，且先备份后落盘：`codemod`（Loader 入口导出面、顶层 await）、`fix-peer-deps`（宿主核心包 peer 挪位）与 `fleet-sweep --apply-compat`（批量写 `package.json` 兼容账本与 Peer 范围）默认只报，`--apply`/`--apply-compat` 才落盘，原文件先备份到 `<插件目录>/.pfa-backup/<时间戳>/`。除此之外一律只报命中和官方修法；`plugin-audit --peer-patch` 也只打印建议
 - `.pfa-backup/` 是自动修补前的本地现场，已进发布门禁的 `FORBIDDEN_PACK` 与 scaffold 生成的 `.gitignore`：实测 `npm pack` 会把它打进 tarball，而备份里是改动前的 `package.json`
 - 缓存根可注入（`DSH_PFA_CACHE_DIR` > `DSH_CACHE_DIR` > `XDG_CACHE_HOME` > `~/.cache`），自检启动即指向临时目录，不写真实用户缓存
-- 网络只用在「取官方源」这一步：定版本读 npm 的 dist-tags，取指南 clone 官方仓库。两处都有超时，失败明确报错而不是静默跳过；dist-tags 有 1 小时缓存，失败时降级用旧缓存并标 stale；指南优先复用本机已有 clone，`--no-clone` 可跳过
+- 网络只用在「取官方源」这一步：定版本读 npm 的 dist-tags，取指南 clone 官方仓库。两处都有超时；dist-tags 有 1 小时缓存，失败时降级用旧缓存并标 stale；指南本地优先（本机 clone、分支快照、tag 缓存），显式目标版本不查 npm，网络失败但本地有快照时不阻断并在报告披露 `metadataSource`；完全没有本地来源且网络失败才明确报错
 
 ## 老插件怎么办
 

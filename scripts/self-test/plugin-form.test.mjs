@@ -214,3 +214,24 @@ test('插件形态：commands 已就绪时注册命令并遵循 dsh-commands 契
     else process.env.DSH_PFA_NO_LOG = prevNoLog
   }
 })
+
+test('插件形态：Config.defaultTarget / autoHealDryRun 接线生效，fleet 服务接受目录数组', async () => {
+  const { apply } = await import('../../lib/index.js')
+  let provided = null
+  apply({ provide: (n, s) => { if (n === 'fastAdapt') provided = s }, tools: { register() { return () => {} } }, get() { return null }, on() { return () => {} } }, { defaultTarget: '0.3.0-rc.2', autoHealDryRun: true })
+  assert.strictEqual(typeof provided.heal, 'function', '服务应暴露 heal（受 autoHealDryRun 约束）')
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'pfa-config-wire-'))
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'config-wire-demo', version: '1.0.0', main: 'index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.1.0' } }))
+    writeFileSync(join(dir, 'index.js'), 'export function apply() {}\n')
+    const report = provided.audit(dir)
+    assert.ok(report.findings.some((f) => /peer 窗口/.test(f.title)), 'defaultTarget 应流入 audit 的 peer 窗口判定')
+    const found = provided.fleet([dir])
+    assert.ok(Array.isArray(found) && found.includes(dir), 'fleet 服务应接受目录数组并返回发现结果')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

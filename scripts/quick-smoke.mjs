@@ -9,7 +9,7 @@ import { printJson, resolveEntryFile, pickExistingEntry } from './lib/scanner.mj
 import { findGlobalDsh } from './env-doctor.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
-import { findUnknownFlag, usageError } from './lib/usage.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 const BUILTIN_PROPS = new Set(['logger', 'scope', 'get', 'set', 'provide', 'accessor', 'mixin', 'runtime', 'inject', 'plugin', 'on', 'once', 'emit', 'reflect', 'fiber', 'registry', 'events'])
 const DSH_SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'])
@@ -185,11 +185,9 @@ export async function runQuickSmoke(pluginRoot) {
 
 if (isMainEntry(import.meta.url)) {
   const USAGE = '用法: node scripts/quick-smoke.mjs [<插件目录>]   # 默认当前目录；纯内存冒烟，不启动真宿主'
-  const argv = process.argv.slice(2)
-  if (argv.includes('--help') || argv.includes('-h')) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
-  const unknown = findUnknownFlag(argv, [])
-  if (unknown) usageError(USAGE, `未知参数「${unknown}」`)
-  runQuickSmoke(argv[0] || process.cwd()).then((r) => {
+  const { positional, help } = parseCliFlags(process.argv.slice(2), { usage: USAGE, exitCode: 2 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
+  runQuickSmoke(positional[0] || process.cwd()).then((r) => {
     printJson(r)
     process.stderr.write(r.success ? `\n[冒烟通过] ${r.pkgName}@${r.version} 耗时 ${r.durationMs}ms (工具 ${r.registeredToolsCount})\n` : `\n[冒烟失败] 阶段: ${r.stage}\n  ${r.error}\n`)
     process.exit(r.success ? 0 : 1)

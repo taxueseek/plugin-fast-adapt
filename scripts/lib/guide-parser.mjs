@@ -204,18 +204,30 @@ function resolveReleasesDir(guideRoot, explicitDir = null) {
 
 const memGuideIndex = new Map()
 
+// 指南索引指纹：遍历 `<版本>/<主题>/guide.md` 文件清单（rel+mtime+size）后取哈希。
+// 只看版本目录 mtime 会漏掉嵌套 guide.md 的修改——版本目录 mtime 不随子文件内容变化，
+// 实测修改 topic/guide.md 后预编译索引仍返回旧锚点（2026-12-14）。
 function guideRootStamp(guideRoot) {
   let entries
   try { entries = fs.readdirSync(guideRoot, { withFileTypes: true }) } catch { return null }
   const parts = []
   for (const e of entries) {
     if (!e.isDirectory() || !/^v?\d+\.\d+\.\d+/.test(e.name)) continue
-    let st = 0
-    try { st = Math.trunc(fs.statSync(path.join(guideRoot, e.name)).mtimeMs) } catch {}
-    parts.push(`${e.name}:${st}`)
+    const versionDir = path.join(guideRoot, e.name)
+    let topics = []
+    try { topics = fs.readdirSync(versionDir, { withFileTypes: true }) } catch { continue }
+    for (const t of topics) {
+      if (!t.isDirectory()) continue
+      const guidePath = path.join(versionDir, t.name, 'guide.md')
+      try {
+        const st = fs.statSync(guidePath)
+        parts.push(`${e.name}/${t.name}:${Math.trunc(st.mtimeMs)}:${st.size}`)
+      } catch {}
+    }
   }
+  if (!parts.length) return null
   parts.sort()
-  return parts.join('|')
+  return crypto.createHash('sha1').update(parts.join('|')).digest('hex')
 }
 
 function loadCompiledGuideIndex(guideRoot) {
@@ -226,7 +238,8 @@ function loadCompiledGuideIndex(guideRoot) {
   const mem = memGuideIndex.get(abs)
   if (mem && mem.stamp === stamp) return mem.data
 
-  const key = crypto.createHash('sha1').update(`${abs}\0v1`).digest('hex').slice(0, 16)
+  // key 带 v2：旧 v1 缓存按目录 mtime 生成，可能含过期锚点，不复用。
+  const key = crypto.createHash('sha1').update(`${abs}\0v2`).digest('hex').slice(0, 16)
   const cacheFile = path.join(cacheRoot(), 'guide-index', `${key}.json`)
   try {
     if (fs.existsSync(cacheFile)) {
@@ -268,7 +281,9 @@ function loadCompiledGuideIndex(guideRoot) {
   memGuideIndex.set(abs, { stamp, data })
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true })
-    fs.writeFileSync(cacheFile, JSON.stringify(data), 'utf8')
+    const tmp = `${cacheFile}.tmp-${process.pid}`
+    fs.writeFileSync(tmp, JSON.stringify(data), 'utf8')
+    fs.renameSync(tmp, cacheFile)
   } catch {}
   return data
 }

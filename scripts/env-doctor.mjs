@@ -12,6 +12,7 @@ import { probeHostCapabilities } from './lib/host-capabilities.mjs'
 import { CHECK_VERDICT } from './lib/run-states.mjs'
 import { findGlobalDsh, resolveDshCliVersion, readPackageJson, candidateGlobalRoots } from './lib/host-discovery.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 import { RETIRED_PACKAGES } from './lib/upstream-packages.mjs'
 import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
 
@@ -461,12 +462,11 @@ export function summarizeEnvironment(report) {
 }
 
 if (isMainEntry(import.meta.url)) {
-  const started = Date.now(), argv = process.argv.slice(2)
-  const USAGE = '用法: node scripts/env-doctor.mjs [<插件目录>] [--brief|--full]'
-  if (argv.includes('--help') || argv.includes('-h')) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
-  const unknown = argv.find((a) => a.startsWith('--') && !['--brief', '--full'].includes(a))
-  if (unknown) { process.stderr.write(`未知参数「${unknown}」\n${USAGE}\n`); process.exit(2) }
-  const report = probeEnvironment(argv.find((a) => !a.startsWith('-')) || process.cwd())
+  const started = Date.now()
+  const USAGE = '用法: node scripts/env-doctor.mjs [<插件目录>] [--brief]'
+  const { flags, positional, help } = parseCliFlags(process.argv.slice(2), { booleans: ['brief'], usage: USAGE, exitCode: 2 })
+  if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
+  const report = probeEnvironment(positional[0] || process.cwd())
   writeRunLog({
     kind: RUN_KIND.DOCTOR, time: new Date().toISOString(), durationMs: Date.now() - started,
     plugin: report.target?.package ? { name: report.target.package, version: report.target.version, dir: report.target.dir } : null,
@@ -474,7 +474,7 @@ if (isMainEntry(import.meta.url)) {
     host: { version: report.globalDsh?.version ?? report.desktopApp?.hostVersion ?? null },
     doctor: { nodeRuntime: report.nodeRuntime?.verdict ?? null, ghostHost: report.ghostHost?.verdict ?? null, overlayFindings: report.overlayFindings?.length ?? 0, sharedFarmBroken: report.sharedFarmFindings?.brokenCount ?? 0, falseGreen: report.falseGreen?.count ?? 0, activation: report.activation?.verdict ?? null, desktopMismatch: report.desktopApp?.mismatch ?? null },
   })
-  const brief = argv.includes('--brief')
+  const brief = Boolean(flags.brief)
   printJson(brief ? summarizeEnvironment(report) : report)
   if (brief) {
     process.stderr.write(`\n全局 DSH: ${report.globalDsh?.version || '未检测到'} | Node: ${report.nodeRuntime?.verdict || 'unknown'} | 覆盖层: ${report.overlayFindings.length} | 幽灵宿主: ${report.ghostHost.verdict}\n`)
