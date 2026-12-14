@@ -6,7 +6,7 @@ export const BACKUP_DIR_NAME = '.pfa-backup'
 export const NO_BACKUP = Object.freeze({ backupDir: '', backupFiles: [], backupRel: '' })
 export const backupStamp = (now = new Date()) => now.toISOString().replace(/[:.]/g, '-')
 
-export function createBackupDir(pluginDir, { now = new Date() } = {}) {
+function createBackupDir(pluginDir, { now = new Date() } = {}) {
   const stamp = backupStamp(now)
   const backupDir = path.join(path.resolve(pluginDir), BACKUP_DIR_NAME, stamp)
   fs.mkdirSync(backupDir, { recursive: true })

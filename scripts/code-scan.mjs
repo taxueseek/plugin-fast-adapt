@@ -2,7 +2,9 @@
 // code-scan.mjs —— 扫描插件代码并匹配官方 upgrade-guide 与 types-diff 虚拟指南锚点。
 import fs from 'node:fs'
 import path from 'node:path'
-import { printJson, scanSource, compareVersions, packageBase } from './lib/scanner.mjs'
+import { printJson, compareVersions, packageBase } from './lib/scanner.mjs'
+import { findSourceFiles, pickScanRoots, createPluginSnapshot } from './lib/plugin-snapshot.mjs'
+export { findSourceFiles, pickScanRoots }
 import { loadGuides, listGuideVersions } from './lib/guide-parser.mjs'
 import { loadSynthesizedGuides } from './lib/types-diff.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
@@ -10,34 +12,8 @@ import { packageOnHost } from './lib/host-scope.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.trash', 'coverage'])
-const SOURCE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 const SEVERITY_BY_KIND = { package: 'critical', member: 'high', code: 'medium' }
 const KIND_ORDER = { package: 0, member: 1, code: 2 }
-
-export function findSourceFiles(root, { maxDepth = 6 } = {}) {
-  const out = []
-  const walk = (dir, depth) => {
-    if (depth > maxDepth) return
-    let entries
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
-    for (const e of entries) {
-      if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue
-      const full = path.join(dir, e.name)
-      if (e.isDirectory()) walk(full, depth + 1)
-      else if (SOURCE_EXT.has(path.extname(e.name))) out.push(full)
-    }
-  }
-  walk(root, 0)
-  return out
-}
-
-export function pickScanRoots(pluginDir) {
-  const existing = (dirs) => dirs.map((d) => path.join(pluginDir, d)).filter((f) => fs.existsSync(f))
-  if (fs.existsSync(path.join(pluginDir, 'src'))) return existing(['src', 'client', 'web', 'ui'])
-  const merged = [...existing(['lib', 'dist']), ...existing(['client', 'web', 'ui'])]
-  return merged.length ? merged : [pluginDir]
-}
 
 function prepareAnchor(anchor) {
   const parts = anchor.split('.'), last = parts[parts.length - 1]
@@ -93,9 +69,8 @@ export function verifyPackagesAgainstHost(findings, hostInfo = null) {
   return { findings: verified, checked, downgraded }
 }
 
-export function scanPlugin(pluginDir, guides, { localVersion = null, targetVersion = null, hostInfo = undefined, verifyHost = true } = {}) {
-  const roots = pickScanRoots(pluginDir)
-  const files = roots.flatMap((r) => findSourceFiles(r))
+export function scanPlugin(pluginDir, guides, { localVersion = null, targetVersion = null, hostInfo = undefined, verifyHost = true, snapshot = null } = {}) {
+  const snap = snapshot || createPluginSnapshot(pluginDir)
   const relevant = guides.filter((g) => !localVersion || !targetVersion || (compareVersions(g.version, localVersion) > 0 && compareVersions(g.version, targetVersion) <= 0))
   const realCovered = { packages: new Set(), members: new Set(), codes: new Set() }
   for (const g of relevant) {
@@ -118,11 +93,11 @@ export function scanPlugin(pluginDir, guides, { localVersion = null, targetVersi
 
   const findings = []
   let scannedFiles = 0, scannedLines = 0
-  for (const file of files) {
-    const source = fs.readFileSync(file, 'utf8'), sourceLines = source.split('\n')
+  for (const entry of snap.entries) {
+    const sourceLines = entry.lines
     scannedFiles++; scannedLines += sourceLines.length
     const evidenceOf = (line) => { const t = sourceLines[line - 1]?.trim(); return !t ? null : t.length > 160 ? `${t.slice(0, 157)}…` : t }
-    const scanned = scanSource(source), relFile = path.relative(pluginDir, file)
+    const scanned = entry.scanFull(), relFile = entry.rel
     const memberHits = [
       ...scanned.memberAccess.map((m) => ({ name: m.member, dotted: `${m.object}.${m.member}`, line: m.line })),
       ...scanned.calls.map((c) => ({ name: c.name, dotted: c.name, line: c.line })),
@@ -149,8 +124,8 @@ export function scanPlugin(pluginDir, guides, { localVersion = null, targetVersi
   const docGap = hv.findings.filter((f) => f.source === 'types-diff')
 
   return {
-    pluginDir: path.resolve(pluginDir),
-    scanRoots: roots.map((r) => path.relative(pluginDir, r) || '.'),
+    pluginDir: snap.root,
+    scanRoots: snap.scanRoots,
     scannedFiles, scannedLines,
     guideVersionsAvailable: [...new Set(guides.map((g) => g.version))].sort(compareVersions),
     guidesConsidered: relevant.length,

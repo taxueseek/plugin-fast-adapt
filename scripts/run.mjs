@@ -14,18 +14,21 @@ import { checkBuild } from './fleet-sweep.mjs'
 import { checkPrBaselineAsync } from './lib/pr-gate.mjs'
 import { writeRunLog, getLatestSuccessfulRun, isPluginUnmodifiedSince } from './lib/runlog.mjs'
 import { readPackageJson, readPackageJsonStrict } from './lib/package-json.mjs'
-import { STAGE_STATUS, TYPECHECK_STATUS, SMOKE_STATUS, REAL_SMOKE_STATUS, GHOST_HOST_VERDICT, VERSION_VERDICT, projectSmokeReport } from './lib/run-states.mjs'
-import { extractHostSignature, saveCachedSignature, loadCachedSignature, diffTypeSignatures, synthesizeGuidesFromDiff, writeSynthesizedGuides, synthesizedGuidesDir } from './lib/types-diff.mjs'
+import { STAGE_STATUS, TYPECHECK_STATUS, SMOKE_STATUS, REAL_SMOKE_STATUS, GHOST_HOST_VERDICT, VERSION_VERDICT, projectSmokeReport, isFailureStatus } from './lib/run-states.mjs'
+import { extractHostSignature, saveCachedSignature, loadCachedSignature, diffTypeSignatures, synthesizeGuidesFromDiff, writeSynthesizedGuides, synthesizedGuidesDir, fetchVersionSignatureFromNpm } from './lib/types-diff.mjs'
+import { listGuideVersions } from './lib/guide-parser.mjs'
+import { createPluginSnapshot } from './lib/plugin-snapshot.mjs'
+import { planCodemods, applyCodemodPlan } from './lib/codemod.mjs'
 
 const TOOL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SPAWN_SHELL = process.platform === 'win32'
 const toolPkg = readPackageJson(TOOL_DIR)
 const toolVersion = toolPkg?.version ?? null
-const currentToolVersion = toolVersion || '0.2.1'
+const currentToolVersion = toolVersion || '0.0.0'
 
 const VALUE_FLAGS = new Set(['target', 'from', 'profile'])
-const BOOLEAN_FLAGS = new Set(['offline', 'no-clone', 'no-smoke', 'no-typecheck', 'no-log', 'real-smoke', 'strict', 'help', 'force', 'check-upstream', 'compact', 'run-tests'])
-const USAGE = '用法: node scripts/run.mjs <插件目录> [<插件目录2> ...] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--no-clone] [--no-smoke] [--no-typecheck] [--no-log] [--real-smoke] [--run-tests] [--offline] [--strict] [--force] [--check-upstream] [--compact]'
+const BOOLEAN_FLAGS = new Set(['offline', 'no-clone', 'no-smoke', 'no-typecheck', 'no-log', 'real-smoke', 'strict', 'help', 'force', 'check-upstream', 'compact', 'run-tests', 'fix', 'apply'])
+const USAGE = '用法: node scripts/run.mjs <插件目录> [<插件目录2> ...] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--no-clone] [--no-smoke] [--no-typecheck] [--no-log] [--real-smoke] [--run-tests] [--fix [--apply]] [--offline] [--strict] [--force] [--check-upstream] [--compact]'
 
 const positional = [], parsedFlags = {}
 for (let i = 2; i < process.argv.length; i++) {
@@ -160,7 +163,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
   // 账本直通（三元版本一致且源码无修改）
   const pluginName = pluginPkg?.name ?? null
   const lastRun = pluginName ? getLatestSuccessfulRun(pluginName) : null
-  const isCustomRun = Boolean(valueOf('from') || valueOf('target') || selectedProfile || flag('real-smoke') || flag('run-tests') || flag('force') || flag('strict'))
+  const isCustomRun = Boolean(valueOf('from') || valueOf('target') || selectedProfile || flag('real-smoke') || flag('run-tests') || flag('force') || flag('strict') || flag('fix'))
   if (lastRun && !isCustomRun && hostVersion && pluginPkg?.version) {
     const isHostSame = lastRun.hostVersion === hostVersion
     const canFastPass = isHostSame && lastRun.pluginVersion === pluginPkg.version && Boolean(lastRun.toolVersion) && lastRun.toolVersion === currentToolVersion
@@ -240,7 +243,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
     }
   }
 
-  // 3.5 宿主签名差分
+  // 3.5 宿主签名差分（指南未覆盖目标版或 --check-upstream 时自动从 npm 补齐基线签名）
   if (offline) stages.typesDiff = { status: STAGE_STATUS.SKIPPED, reason: '--offline' }
   else if (windowLocal && windowTarget && env.globalDsh?.location) {
     try {
@@ -250,7 +253,11 @@ async function runSinglePlugin(pluginDir, shared = {}) {
       shared.curSig = curSig
       if (windowLocal === curSig.version) stages.typesDiff = { status: STAGE_STATUS.SKIPPED, reason: `窗口起点与当前宿主同为 v${curSig.version}，无可差分区间` }
       else {
-        const baseSig = loadCachedSignature(windowLocal)
+        let baseSig = loadCachedSignature(windowLocal)
+        const guidesCoverTarget = Boolean(guideRoot && listGuideVersions(guideRoot).some((v) => compareVersions(v, windowTarget) >= 0))
+        if (!baseSig && (checkUpstream || !guidesCoverTarget)) {
+          try { baseSig = (await fetchVersionSignatureFromNpm(windowLocal))?.signature ?? null } catch {}
+        }
         if (!baseSig) stages.typesDiff = { status: STAGE_STATUS.SKIPPED, reason: `基线 v${windowLocal} 签名未缓存；本次已留存 v${curSig.version} 签名` }
         else {
           const diff = diffTypeSignatures(baseSig, curSig)
@@ -262,12 +269,15 @@ async function runSinglePlugin(pluginDir, shared = {}) {
     } catch (err) { stages.typesDiff = { status: STAGE_STATUS.ERROR, error: String(err?.message || err).slice(0, 300) } }
   } else stages.typesDiff = { status: STAGE_STATUS.SKIPPED, reason: '未检测到宿主安装位置或窗口缺失' }
 
+  // 单遍快照：一次读盘、惰性词法缓存，供 scan / audit / fix 共用
+  const snapshot = createPluginSnapshot(pluginDir)
+
   // 4. 扫描
   let scanResult = null
   if (guideRoot && windowLocal && windowTarget) {
     const s = Date.now()
     try {
-      scanResult = scanPluginFromGuideRoot(pluginDir, guideRoot, { localVersion: windowLocal, targetVersion: windowTarget, synthesizedDir: synthesizedGuidesDir(), hostInfo: env.globalDsh ?? null })
+      scanResult = scanPluginFromGuideRoot(pluginDir, guideRoot, { localVersion: windowLocal, targetVersion: windowTarget, synthesizedDir: synthesizedGuidesDir(), hostInfo: env.globalDsh ?? null, snapshot })
       const counts = criticalHighCounts(scanResult.findings)
       scanResult.criticalOrHigh = counts.unique
       scanResult.criticalOrHighEntries = counts.entries
@@ -278,9 +288,27 @@ async function runSinglePlugin(pluginDir, shared = {}) {
   // 5. 体检
   let auditReport = null
   try {
-    auditReport = auditPlugin(pluginDir, { scanResult, targetVersion: windowTarget, hostInfo: env.globalDsh ?? null, capabilities: windowTarget === env.globalDsh?.version ? env.hostCapabilities : null })
+    auditReport = auditPlugin(pluginDir, { scanResult, targetVersion: windowTarget, hostInfo: env.globalDsh ?? null, capabilities: windowTarget === env.globalDsh?.version ? env.hostCapabilities : null, snapshot })
     stages.audit = { status: STAGE_STATUS.OK, scores: auditReport.scores, overallScore: auditReport.overallScore, findings: auditReport.findings.length }
   } catch (err) { stages.audit = { status: STAGE_STATUS.ERROR, error: err.message?.slice(0, 500) } }
+
+  // 5.5 可选确定性自动修补（--fix 默认 dry-run，--fix --apply 先备份再落盘）
+  let fixReport = null
+  if (flag('fix')) {
+    const plan = planCodemods(pluginDir, {
+      files: snapshot.entries.filter((e) => !e.bundled).map((e) => ({ file: e.normRel, source: e.source })),
+      pkg: pluginPkg,
+    })
+    const applied = flag('apply') && plan.hasChanges ? applyCodemodPlan(pluginDir, plan) : null
+    fixReport = {
+      mode: applied ? 'applied' : 'dry-run',
+      hasChanges: plan.hasChanges,
+      transforms: plan.transforms.length,
+      moves: plan.moves.length,
+      files: Object.keys(plan.files),
+      ...(applied ? { backupRel: applied.backupRel, writtenFiles: applied.writtenFiles } : {}),
+    }
+  }
 
   // 6. 冒烟（进程内直调 runQuickSmoke，省去子进程冷启动）
   let smokeResult = null
@@ -319,6 +347,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
       ? { findingCount: scanResult.findingCount, bySeverity: scanResult.bySeverity, criticalOrHigh: scanResult.criticalOrHigh, criticalOrHighEntries: scanResult.criticalOrHighEntries, hostVerification: scanResult.hostVerification, guidesConsidered: scanResult.guidesConsidered, docGapCount: scanResult.docGapCount ?? 0, docGapSymbols: scanResult.docGapSymbols ?? [], coverage, findings: scanResult.findings }
       : { findingCount: null, skipped: true, reason: skipReason, coverage, error: Boolean(stages.guides?.error || stages.scan?.error) },
     audit: auditReport ? { scores: auditReport.scores, overallScore: auditReport.overallScore, priorityCounts: auditReport.priorityCounts, findings: auditReport.findings, versionAdvice: auditReport.versionAdvice ?? null, peerPatch: auditReport.peerPatch ?? null, compatPatch: auditReport.compatPatch ?? null } : null,
+    ...(fixReport ? { fix: fixReport } : {}),
     smoke: projectSmokeReport(smokeResult, stages.smoke),
     typecheck: stages.typecheck ?? { skipped: true },
     ...(stages.tests ? { tests: stages.tests } : {}), realSmoke, durationMs: Date.now() - startedAt,
@@ -342,6 +371,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
   else if (report.scan?.findingCount != null) verdictLines.push(`扫描命中 ${report.scan.findingCount} 处（无 critical/high）`)
   if ((report.scan?.docGapCount ?? 0) > 0) verdictLines.push(`⚠ 其中 ${report.scan.docGapCount} 处为包面差分 doc-gap（${(report.scan.docGapSymbols || []).join('、')}）`)
   if (report.audit) verdictLines.push(`体检 ${report.audit.overallScore}/100（性能 ${report.audit.scores.performance}/弹性 ${report.audit.scores.resilience}/预算 ${report.audit.scores.contextBudget}/生命周期 ${report.audit.scores.lifecycle}）`)
+  if (fixReport) verdictLines.push(`自动修补（${fixReport.mode}）：代码变换 ${fixReport.transforms} 处、peer 迁移 ${fixReport.moves} 处${fixReport.backupRel ? `（已备份至 ${fixReport.backupRel}）` : ''}`)
   if (report.smoke?.status === SMOKE_STATUS.ERROR || report.smoke?.success === false) verdictLines.push(`⚠ 冒烟阻断（${report.smoke.stage || 'runtime_execution'}）——${String(report.smoke.error || '').split('\n')[0]}`)
   else if (report.smoke?.success != null) verdictLines.push(`冒烟通过（${report.smoke.registeredToolsCount} 工具，${report.smoke.durationMs}ms）`)
   if (report.typecheck?.status === TYPECHECK_STATUS.FAIL) verdictLines.push(`${report.typecheck.script || 'typecheck'} 红`)
@@ -352,7 +382,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
 
   const scanUnknown = Boolean(report.scan?.skipped) || report.scan?.coverage?.complete === false
   const strictFail = flag('strict') && scanUnknown
-  const exitFail = criticalOrHigh > 0 || report.typecheck?.status === TYPECHECK_STATUS.FAIL || report.tests?.status === TYPECHECK_STATUS.FAIL || realSmoke?.status === REAL_SMOKE_STATUS.FAIL || strictFail
+  const exitFail = criticalOrHigh > 0 || isFailureStatus(report.typecheck?.status) || isFailureStatus(report.tests?.status) || realSmoke?.status === REAL_SMOKE_STATUS.FAIL || strictFail
 
   let output = report
   if (flag('compact')) {
@@ -374,6 +404,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
       overallScore: report.audit?.overallScore ?? null, priorityCounts: report.audit?.priorityCounts ?? { P0: 0, P1: 0, P2: 0, P3: 0 },
       smoke: report.smoke?.success != null ? { success: report.smoke.success, stage: report.smoke.stage, durationMs: report.smoke.durationMs } : { skipped: true },
       typecheck: report.typecheck?.status ?? TYPECHECK_STATUS.SKIPPED, realSmoke: realSmoke ? { status: realSmoke.status } : undefined,
+      ...(fixReport ? { fix: fixReport } : {}),
       blockers, verdict: exitFail ? 'FAIL' : 'PASS',
     }
   }

@@ -12,19 +12,47 @@ import { isMainEntry } from './lib/main-entry.mjs'
 import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
 const BUILTIN_PROPS = new Set(['logger', 'scope', 'get', 'set', 'provide', 'accessor', 'mixin', 'runtime', 'inject', 'plugin', 'on', 'once', 'emit', 'reflect', 'fiber', 'registry', 'events'])
+const DSH_SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'])
+
+export function validateToolOutputSchemaDef(schema, label = 'output.schema') {
+  const issues = []
+  const visit = (node, p) => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) { issues.push(`${p}: 必须是 JSON Schema 对象`); return }
+    if (Object.hasOwn(node, 'type')) {
+      if (typeof node.type !== 'string' || !DSH_SCHEMA_TYPES.has(node.type)) {
+        issues.push(`${p}.type=${JSON.stringify(node.type)} 不被 DSH Schema 校验器支持（仅接受单一基础类型字符串，勿写数组联合类型）`)
+      }
+    }
+    if (node.properties && typeof node.properties === 'object') {
+      for (const [k, v] of Object.entries(node.properties)) visit(v, `${p}.properties.${k}`)
+    }
+    if (node.items && typeof node.items === 'object') visit(node.items, `${p}.items`)
+    if (Array.isArray(node.oneOf)) node.oneOf.forEach((b, i) => visit(b, `${p}.oneOf[${i}]`))
+  }
+  visit(schema, label)
+  return issues
+}
 
 class MockContext {
   constructor() {
     this.services = new Map(); this.tools = new Map(); this.events = new Map()
-    this.injectedList = []; this.fallbackProps = new Set(); this._injectCache = null
+    this.injectedList = []; this.fallbackProps = new Set(); this._injectCache = null; this.schemaViolations = []
     this.provide('logger', { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} })
     this.provide('reflect', {
       provide: (name, value) => { this.services.set(name, value); return () => this.services.delete(name) },
       get: (name) => this.services.get(name) || null,
     })
-    const regTools = this.tools
+    const regTools = this.tools, schemaViolations = this.schemaViolations
     this.provide('tools', {
-      register: (d) => { if (d?.name) regTools.set(d.name, d); return () => { if (d?.name) regTools.delete(d.name) } },
+      register: (d) => {
+        if (d?.name) {
+          regTools.set(d.name, d)
+          if (d.output?.schema !== undefined) {
+            for (const msg of validateToolOutputSchemaDef(d.output.schema, `${d.name}.output.schema`)) schemaViolations.push(msg)
+          }
+        }
+        return () => { if (d?.name) regTools.delete(d.name) }
+      },
       add: (d) => { if (d?.name) regTools.set(d.name, d) },
       get: (n) => regTools.get(n),
       getAll: () => [...regTools.values()],
@@ -129,6 +157,12 @@ export async function runQuickSmoke(pluginRoot) {
     else if (typeof target === 'function') await target(ctx, resolvedConfig)
     else return { success: false, stage: 'activation', error: `入口模块既未导出 apply 函数，也非函数式插件。导出类型: ${typeof target}`, pkgName: pkg.name, version: pkg.version, entry: entryFile }
 
+    if (ctx.schemaViolations.length) {
+      return {
+        success: false, stage: 'tool_schema', error: `工具 output.schema 不符合 DSH 严格校验契约: ${ctx.schemaViolations.join('; ')}`,
+        pkgName: pkg.name, version: pkg.version, entry: entryFile, undeclaredInjectAccess: [],
+      }
+    }
     const registered = ctx.services.get('tools')?.list() || []
     const registeredServices = [...ctx.services.keys()].filter((k) => !['logger', 'tools', 'command', 'commands', 'reflect'].includes(k))
     return {

@@ -30,6 +30,16 @@ test('cli：四条子命令精准路由并原样透传后续参数', () => {
     script: 'run.mjs',
     args: ['./my-plugin', '--offline'],
   })
+  assert.deepStrictEqual(resolveCliCommand(['fix', './my-plugin', '--apply']), {
+    action: 'run',
+    script: 'codemod.mjs',
+    args: ['./my-plugin', '--apply'],
+  })
+  assert.deepStrictEqual(resolveCliCommand(['logs', 'doctor']), {
+    action: 'run',
+    script: 'run-log.mjs',
+    args: ['doctor'],
+  })
   assert.deepStrictEqual(resolveCliCommand(['new', 'acme/hello', '--form', 'tool']), {
     action: 'run',
     script: 'scaffold.mjs',

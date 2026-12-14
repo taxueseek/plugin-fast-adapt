@@ -12,7 +12,14 @@ import { test } from './harness.mjs'
 import { diagnoseLogs, parseInactiveEntries, parseSkippedBundles, sliceLatestBoot } from '../log-doctor.mjs'
 import { correlateRuns } from '../run-log.mjs'
 import { inspectPluginItem } from '../fleet-sweep.mjs'
-import { parsePatchEntries, scanOverlay } from '../env-doctor.mjs'
+import { execFileSync } from 'node:child_process'
+import { parsePatchEntries, probeEnvironment, scanOverlay } from '../env-doctor.mjs'
+import { extractAnchors, parseGuideMarkdown } from '../lib/guide-parser.mjs'
+import { createPluginSnapshot } from '../lib/plugin-snapshot.mjs'
+import { scanPlugin } from '../code-scan.mjs'
+import { auditPlugin } from '../plugin-audit.mjs'
+import { runQuickSmoke, validateToolOutputSchemaDef } from '../quick-smoke.mjs'
+import { apply } from '../../lib/index.js'
 import { RETIRED_PACKAGES, RISKY_IMPORTS } from '../lib/upstream-packages.mjs'
 import { writeRunLog, RUN_KIND } from '../lib/runlog.mjs'
 import { CORRELATE_VERDICT, HEALTH_STATUS, LIFECYCLE_STATE, LOG_DOCTOR_VERDICT } from '../lib/run-states.mjs'
@@ -186,4 +193,189 @@ test('env-doctor：desktop profile 覆盖层按 APP 宿主版本比对，不拿 
 test('upstream-packages：v0.3.0-alpha.1 移除的 @deepseek-ai/dsh-client-ui-rewind 已纳入唯一真源', () => {
   assert.strictEqual(RETIRED_PACKAGES.has('@deepseek-ai/dsh-client-ui-rewind'), true)
   assert.strictEqual(RISKY_IMPORTS.has('@deepseek-ai/dsh-client-ui-rewind'), true)
+})
+
+test('upstream-packages：v0.3.0-rc.1 退役的 @deepseek-ai/dsh-cua-bundle 已纳入唯一真源', () => {
+  assert.strictEqual(RETIRED_PACKAGES.has('@deepseek-ai/dsh-cua-bundle'), true)
+  assert.strictEqual(RISKY_IMPORTS.has('@deepseek-ai/dsh-cua-bundle'), true)
+})
+
+test('env-doctor：probeEnvironment(null) 仅探宿主环境且不抛出 ERR_INVALID_ARG_TYPE', () => {
+  const env = probeEnvironment(null, { skipProcesses: true })
+  assert.strictEqual(env.target, null)
+  assert.strictEqual(env.activation.checked, false)
+  assert.strictEqual(env.activation.verdict, 'N/A')
+  assert.strictEqual(env.falseGreen.checked, false)
+})
+
+function assertMatchesToolOutputSchema(schema, value, label) {
+  assert.strictEqual(typeof value, 'object', `${label}: 输出必须是对象`)
+  assert.notStrictEqual(value, null, `${label}: 输出不能为 null`)
+  const props = schema?.properties || {}
+  for (const [key, propSchema] of Object.entries(props)) {
+    if (!Object.hasOwn(value, key)) continue
+    const v = value[key]
+    assert.notStrictEqual(v, undefined, `${label}.${key}: 不得显式返回 undefined`)
+    if (propSchema.type === 'string') assert.strictEqual(typeof v, 'string', `${label}.${key} must be a string, got ${JSON.stringify(v)}`)
+    else if (propSchema.type === 'number') assert.ok(typeof v === 'number' && Number.isFinite(v), `${label}.${key} must be a finite number`)
+    else if (propSchema.type === 'boolean') assert.strictEqual(typeof v, 'boolean', `${label}.${key} must be a boolean`)
+    else if (propSchema.type === 'array') assert.ok(Array.isArray(v), `${label}.${key} must be an array`)
+    else if (propSchema.type === 'object') assert.ok(v !== null && typeof v === 'object' && !Array.isArray(v), `${label}.${key} must be a plain object`)
+  }
+}
+
+test('lib/index.js：原生工具在缺省 pluginDir 与可选字段为空时严格满足 output.schema（Issue #1 回归）', async () => {
+  const registeredTools = []
+  const fakeCtx = {
+    provide() {},
+    tools: { register: (t) => { registeredTools.push(t); return () => {} } },
+    get() { return null },
+    on() { return () => {} },
+  }
+  apply(fakeCtx, {})
+  const doctor = registeredTools.find((t) => t.name === 'dsh_fast_adapt_doctor')
+  const smoke = registeredTools.find((t) => t.name === 'dsh_fast_adapt_smoke')
+  const audit = registeredTools.find((t) => t.name === 'dsh_fast_adapt_audit')
+
+  const rootDir = path.resolve(import.meta.dirname, '../..')
+  const missingEntryDir = mkTmp('missing-entry')
+  fs.writeFileSync(path.join(missingEntryDir, 'package.json'), JSON.stringify({ name: 'missing-entry-demo', version: '0.1.0', main: './lib/index.js' }))
+
+  const prevNoLog = process.env.DSH_PFA_NO_LOG
+  process.env.DSH_PFA_NO_LOG = '1'
+  try {
+    // 1) doctor 不传 pluginDir（Issue #1 现象 1 & 2）
+    const docNoDir = await doctor.execute({})
+    assertMatchesToolOutputSchema(doctor.output.schema, docNoDir, 'doctor(no pluginDir)')
+    assert.strictEqual(docNoDir.activation, 'N/A')
+    assert.strictEqual(Object.hasOwn(docNoDir, 'prBaseline'), false)
+
+    // 2) doctor 传入目录
+    const docWithDir = await doctor.execute({ pluginDir: rootDir })
+    assertMatchesToolOutputSchema(doctor.output.schema, docWithDir, 'doctor(with pluginDir)')
+
+    // 3) smoke 成功路径（Issue #1 现象 3：成功时 error 不得为 null）
+    const smokeOk = await smoke.execute({ pluginDir: rootDir })
+    assertMatchesToolOutputSchema(smoke.output.schema, smokeOk, 'smoke(success)')
+    assert.strictEqual(smokeOk.success, true)
+    assert.strictEqual(Object.hasOwn(smokeOk, 'error'), false)
+
+    // 4) smoke 失败路径（入口缺失时 entry 不得为 null，error 为字符串）
+    const smokeFail = await smoke.execute({ pluginDir: missingEntryDir })
+    assertMatchesToolOutputSchema(smoke.output.schema, smokeFail, 'smoke(fail)')
+    assert.strictEqual(smokeFail.success, false)
+    assert.strictEqual(typeof smokeFail.error, 'string')
+    assert.strictEqual(Object.hasOwn(smokeFail, 'entry'), false)
+
+    // 5) audit 路径
+    const auditRes = await audit.execute({ pluginDir: rootDir })
+    assertMatchesToolOutputSchema(audit.output.schema, auditRes, 'audit')
+  } finally {
+    if (prevNoLog === undefined) delete process.env.DSH_PFA_NO_LOG
+    else process.env.DSH_PFA_NO_LOG = prevNoLog
+  }
+})
+
+test('guide-parser：v0.3.0-rc.2 指南不把替代 API 或 UI 面包屑误提取为移除成员', () => {
+  const agentGuide = parseGuideMarkdown(`---
+kind: upgrade-guide
+description: "Tests that use AgentRegistry.register() must migrate."
+---
+# Register test Agents
+
+## Change
+
+\`@deepseek-ai/dsh-agent\` no longer exposes \`ctx.agents.register(agent)\`. Production callers create or resume Agents through \`ctx.agents.create()\`, \`ctx.agents.resume()\`, or \`ctx.agents.createFromData()\` and receive an \`AgentHandle\`. Tests use \`registerTestAgent(ctx, agent)\`.
+
+## Migration
+
+1. Replace \`await ctx.agents.register(agent)\` or \`ctx.agents.register(agent)\` with \`registerTestAgent(ctx, agent)\`.
+2. Production code uses \`ctx.agents.create()\`, \`resume()\`, or \`createFromData()\` and disposes the returned \`AgentHandle\`.
+`)
+  const agentAnchors = extractAnchors(agentGuide.change, agentGuide.migration)
+  assert.ok(agentAnchors.members.includes('ctx.agents.register'), '应保留真实移除的 ctx.agents.register')
+  assert.ok(!agentAnchors.members.includes('ctx.agents.create'), `不应把替代 API ctx.agents.create 误标为移除: ${JSON.stringify(agentAnchors.members)}`)
+  assert.ok(!agentAnchors.members.includes('ctx.agents.resume'), `不应把替代 API ctx.agents.resume 误标为移除: ${JSON.stringify(agentAnchors.members)}`)
+  assert.ok(!agentAnchors.members.includes('ctx.agents.createFromData'), `不应把替代 API ctx.agents.createFromData 误标为移除: ${JSON.stringify(agentAnchors.members)}`)
+  assert.ok(!agentAnchors.members.includes('createFromData'), `不应把替代 API createFromData 误标为移除: ${JSON.stringify(agentAnchors.members)}`)
+
+  const catalogGuide = parseGuideMarkdown(`---
+kind: upgrade-guide
+description: "Catalog changes."
+---
+# pi-ai 1.10.0 model catalog changes
+
+## Change
+
+Removes \`claude-fable-5\` from \`github-copilot\`.
+
+## Migration
+
+1. In Settings → Models, check each affected provider.
+`)
+  const catalogAnchors = extractAnchors(catalogGuide.change, catalogGuide.migration)
+  assert.ok(!catalogAnchors.members.includes('Settings'), `不应把 UI 路径 Settings → Models 当作移除成员: ${JSON.stringify(catalogAnchors.members)}`)
+  assert.ok(!catalogAnchors.introduced.includes('Models'), `不应把 UI 路径 Settings → Models 当作新符号: ${JSON.stringify(catalogAnchors.introduced)}`)
+})
+
+test('quick-smoke：静态拦截 DSH 不支持的 tool output.schema（如数组联合 type）', async () => {
+  const issues = validateToolOutputSchemaDef({ type: 'object', properties: { err: { type: ['string', 'null'] } } })
+  assert.strictEqual(issues.length, 1)
+  assert.match(issues[0], /output\.schema\.properties\.err\.type/)
+
+  const dir = mkTmp('bad-tool-schema')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'bad-schema-demo', version: '0.1.0', type: 'module', main: './index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), `
+export const inject = ['tools']
+export function apply(ctx) {
+  ctx.tools.register({
+    name: 'bad_tool',
+    output: { schema: { type: 'object', properties: { err: { type: ['string', 'null'] } } } },
+    execute: async () => ({}),
+  })
+}
+`)
+  const smoke = await runQuickSmoke(dir)
+  assert.strictEqual(smoke.success, false)
+  assert.strictEqual(smoke.stage, 'tool_schema')
+  assert.match(smoke.error, /bad_tool\.output\.schema\.properties\.err\.type/)
+})
+
+test('plugin-snapshot：单遍快照在 scanPlugin 与 auditPlugin 间复用词法缓存', () => {
+  const dir = mkTmp('snapshot-reuse')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'snap-demo', version: '0.1.0', type: 'module', main: './src/index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' } }))
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'src', 'index.js'), 'export const name = "snap-demo"\nexport function apply() {}\n')
+
+  const snap = createPluginSnapshot(dir)
+  assert.strictEqual(snap.entries.length, 1)
+  const firstRef = snap.entries[0].scanFull()
+  const scanRes = scanPlugin(dir, [], { verifyHost: false, snapshot: snap })
+  const auditRes = auditPlugin(dir, { hostInfo: null, hostLibText: null, snapshot: snap })
+  assert.strictEqual(snap.entries[0].scanFull(), firstRef, '同快照多次 scanFull 应命中缓存引用')
+  assert.strictEqual(scanRes.scannedFiles, 1)
+  assert.strictEqual(auditRes.overallScore, 100)
+})
+
+test('run.mjs --fix：一步编排支持 dry-run 与 --apply 备份修补', () => {
+  const dir = mkTmp('run-fix-flow')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    name: 'fix-flow-demo', version: '0.1.0', type: 'module', main: './index.js',
+    dependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' },
+  }, null, 2))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const name = "fix-flow-demo"\nexport function apply() {}\n')
+
+  const runScript = path.resolve(import.meta.dirname, '../run.mjs')
+  const dryOut = JSON.parse(execFileSync(process.execPath, [runScript, dir, '--compact', '--offline', '--no-log', '--no-typecheck', '--fix'], { encoding: 'utf8' }))
+  assert.strictEqual(dryOut.fix.mode, 'dry-run')
+  assert.strictEqual(dryOut.fix.moves, 1)
+  assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).dependencies?.['@deepseek-ai/dsh'], 'dry-run 不应改盘')
+
+  const applyOut = JSON.parse(execFileSync(process.execPath, [runScript, dir, '--compact', '--offline', '--no-log', '--no-typecheck', '--fix', '--apply'], { encoding: 'utf8' }))
+  assert.strictEqual(applyOut.fix.mode, 'applied')
+  assert.strictEqual(applyOut.fix.moves, 1)
+  assert.ok(applyOut.fix.backupRel, 'apply 应先备份再落盘')
+  const updatedPkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+  assert.strictEqual(updatedPkg.dependencies?.['@deepseek-ai/dsh'], undefined)
+  assert.strictEqual(updatedPkg.peerDependencies?.['@deepseek-ai/dsh'], '^0.3.0-rc.2')
 })

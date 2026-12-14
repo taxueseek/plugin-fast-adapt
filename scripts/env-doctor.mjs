@@ -399,13 +399,14 @@ export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = fal
   const sharedFarmFindings = scanSharedFarm({})
   const runningProcesses = skipProcesses ? [] : readRunningDshProcesses()
 
-  const pluginPkg = readPackageJson(targetDir)
+  const hasTarget = typeof targetDir === 'string' && targetDir.trim().length > 0
+  const pluginPkg = hasTarget ? readPackageJson(targetDir) : null
   const peerWindows = Object.entries(pluginPkg?.peerDependencies || {}).filter(([n]) => isDshPackage(n)).map(([name, range]) => ({ package: name, range, floor: peerFloor(range) }))
-  const activation = skipActivation
+  const activation = (skipActivation || !hasTarget)
     ? { checked: false, verdict: 'N/A', client: { declared: false, findings: [], perProfile: [], verdict: 'OK' }, clientRisks: [] }
     : diagnoseActivation(targetDir, installedPlugins)
 
-  if (!skipActivation) {
+  if (!skipActivation && hasTarget) {
     const ch = diagnoseClientHalf({ pluginDir: targetDir, hostRoots: candidateGlobalRoots(), profiles: profiles.map((name) => ({ name, dir: path.join(dshDir(), 'profiles', name) })) })
     if (ch.checked && activation.checked) {
       const ord = { OK: 0, WARN: 1, ERROR: 2 }
@@ -421,9 +422,9 @@ export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = fal
   return {
     timestamp: new Date().toISOString(), globalDsh, hostCapabilities: serCaps(hostCaps), nodeRuntime: checkNodeRuntime(globalDsh, process.version, hostCaps),
     desktopApp, desktopCapabilities: serCaps(deskCaps), ghostHost: checkGhostHost(globalDsh, runningProcesses),
-    falseGreen: skipTsconfig ? { checked: false, tsconfigs: [], findings: [], count: 0 } : checkTsconfigFalseGreen(targetDir),
+    falseGreen: (skipTsconfig || !hasTarget) ? { checked: false, tsconfigs: [], findings: [], count: 0 } : checkTsconfigFalseGreen(targetDir),
     profiles, overlayFindings, sharedFarmFindings, runningProcesses, installedPlugins, activation,
-    target: { dir: path.resolve(targetDir), package: pluginPkg?.name || null, version: pluginPkg?.version || null, peerWindows },
+    target: hasTarget ? { dir: path.resolve(targetDir), package: pluginPkg?.name || null, version: pluginPkg?.version || null, peerWindows } : null,
     home: HOME, dshDir: dshDir(),
   }
 }

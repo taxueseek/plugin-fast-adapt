@@ -51,7 +51,7 @@ export function resolvePackageSubpathOnHost(specifier, hostInfo) {
   return { status: HOST_PRESENCE.PRESENT, checkedWhere: baseCheck.checkedWhere, pkgBase, subpath, matchedKey: matched.matchedKey, reason: null, publicSubpaths: matched.publicSubpaths }
 }
 
-export function hostScopes(hostInfo) {
+function hostScopes(hostInfo) {
   if (!hostInfo?.location) return []
   const pkgDir = hostInfo.location, scope = path.dirname(path.dirname(pkgDir))
   return [...new Set([path.join(pkgDir, 'node_modules', '@deepseek-ai'), path.join(scope, '@deepseek-ai')])].filter((d) => fs.existsSync(d))

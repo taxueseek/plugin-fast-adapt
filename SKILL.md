@@ -26,7 +26,7 @@ DSH 插件升级适配与防御性审核主入口。按意图只读对应一条�
 ## 极速编排入口（推荐一步到位）
 
 ```sh
-node scripts/run.mjs <插件目录> [--compact] [--check-upstream] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--no-clone] [--no-smoke] [--no-typecheck] [--real-smoke] [--run-tests] [--strict] [--force]
+node scripts/run.mjs <插件目录> [--compact] [--check-upstream] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--fix [--apply]] [--no-clone] [--no-smoke] [--no-typecheck] [--real-smoke] [--run-tests] [--strict] [--force]
 node scripts/fleet-sweep.mjs [--installed|--workspace] [--dedupe] [--pr-ready] [--json]
 node scripts/run-log.mjs doctor          # 装了没生效/报错第一站：运行日志 × 宿主日志交叉核对
 node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
@@ -50,7 +50,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 参考文档：`references/user-guide.md`、`references/legacy-migration-sop.md`、`references/heuristics.md`、`references/incident-ledger.md`、`references/ci-snippet.md`。
 
 ```sh
-npm test              # 363 项断言（零网络、零外部依赖）
+npm test              # 370 项断言（零网络、零外部依赖）
 npm run docs:sync     # 同步断言数到文档
 ```
 
@@ -78,6 +78,6 @@ npm run docs:sync     # 同步断言数到文档
 | `sync-skill.mjs` | 技能面同步与漂移检查 |
 | `sync-doc-count.mjs` | 自检断言数唯一写入口（`npm run docs:sync`） |
 | `release-check.mjs` | 发布前只读预检（版本一致/pack/tag/npm/自检/工作区） |
-| `cli.mjs` | npm bin 入口（`npx plugin-fast-adapt doctor\|fleet\|check\|new`，进程内直调） |
+| `cli.mjs` | npm bin 入口（`npx plugin-fast-adapt doctor\|fleet\|check\|fix\|logs\|new`，进程内直调） |
 | `self-test.mjs` | 自检主入口 |
 | `scripts/lib/` | 词法扫描、指南解析、类型差分、常设规则、运行日志、客户端半、宿主探测、ASAR 缓存、PR 守卫、备份与状态词表 |

@@ -2,11 +2,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | 日本語
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D20.11-blue.svg)](package.json) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#依存関係とセルフテスト) [![Self-test](https://img.shields.io/badge/self--test-363%20passing-brightgreen.svg)](#依存関係とセルフテスト)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D20.11-blue.svg)](package.json) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#依存関係とセルフテスト) [![Self-test](https://img.shields.io/badge/self--test-370%20passing-brightgreen.svg)](#依存関係とセルフテスト)
 
 > **組み込みの安全設計。** 主要な診断・走査コマンド（`env-doctor`、`code-scan`、`plugin-audit`、`log-doctor`、`seams`）は厳格な読み取り専用です（`run-log` も読み取り専用で、`sanitize --out <file>` のみ指定パスへ書き込みます）。`env-heal` はデフォルトで dry-run であり、実行時も直接削除せず `~/.dsh/.trash/` へ退避します。コードの自動修正は機械的に判定可能な 3 種類に限定され、明示的な `--apply` / `--apply-compat` 指定時のみ書き込み、事前に `.pfa-backup/` へバックアップします（`.gitignore` および公開ゲートで誤同梱を防止）。DSH 本体や `~/.dsh` 設定は一切変更せず、デフォルトではローカル環境にアンカーしてネットワーク要求ゼロで動作します。
 
-> **DSH は新しいバージョンをリリースするたびに、既存のプラグインが起動できなくなることがあります。** このスキルはベンダー公式のアップグレードガイドを直接読み込み、プラグインのコードを走査して、どの破壊的変更に踏み込んだかと、ベンダー自身の修正手順を報告します。さらに、コマンド 1 つで動作するプラグインをゼロから生成して検証することもできます。**DSH `0.3.0-rc.1` に対応、公式ガイドは `0.3.0-alpha.1` までの 23 バージョンを収録**：npm の `next` チャネル最新版 `0.3.0-rc.1` で実機検証済みです。`0.3.0-rc.1` にはまだ公式ガイド文書がないため、カバレッジ台帳は上限を `0.3.0-alpha.1` と明示し「クリーンとは言い切れない」と警告します。デスクトップ APP は npm ホストと版がずれるため、`app.asar` 内蔵ホストを別途検出します。Node 要件、React メジャー版、ToolRegistry メソッド、クライアント静的モジュールも宿主パッケージ面から検出し、バージョン番号だけで推測しません。
+> **DSH は新しいバージョンをリリースするたびに、既存のプラグインが起動できなくなることがあります。** このスキルはベンダー公式のアップグレードガイドを直接読み込み、プラグインのコードを走査して、どの破壊的変更に踏み込んだかと、ベンダー自身の修正手順を報告します。さらに、コマンド 1 つで動作するプラグインをゼロから生成して検証することもできます。**DSH `0.3.0-rc.2` に対応、公式ガイドは `0.3.0-rc.2` までの 25 バージョンを収録**：npm の `latest`/`next` チャネル最新版 `0.3.0-rc.2` で実機検証済みです。デスクトップ APP は npm ホストと版がずれるため、`app.asar` 内蔵ホストを別途検出します。Node 要件、React メジャー版、ToolRegistry メソッド、クライアント静的モジュールも宿主パッケージ面から検出し、バージョン番号だけで推測しません。
 
 > **実行と権限の境界。** `quick-smoke` と `write-gate` はシミュレーションではなく、プラグインの入口モジュールを import して**現在の Node プロセス内で**実際に実行します（`node:vm`・ワーカースレッド・サブプロセスなし）。そのため実行ユーザーと同じ権限でファイル・ネットワーク・環境変数へアクセスします。自分で書いた、またはレビュー済みのコードのみに実行し、出所不明のディレクトリには使わないでください。隔離環境での検証には `--real-smoke`（クリーンな profile での実インストール・起動）を使用してください。詳細は[セキュリティ姿勢](#セキュリティ姿勢)。
 
@@ -15,14 +15,14 @@
 | | |
 | --- | --- |
 | 上流が新バージョンをリリース | 変更不要ですぐ使える（ベンダーのソースとリリースノートを直接読む。手作りカードは不要） |
-| DSH ホスト対応 | npm `next` チャネル最新版 **`0.3.0-rc.1`** で実機検証済み。公式ガイドは `v0.1.7-rc.2` から **`0.3.0-alpha.1`** まで 23 バージョンを収録。`0.3.0-rc.1` の公式ガイド未整備はカバレッジ台帳が明示し「クリーンとは言い切れない」と警告。デスクトップ APP は `app.asar` 内蔵ホストを個別検出 |
+| DSH ホスト対応 | npm `latest`/`next` チャネル最新版 **`0.3.0-rc.2`** で実機検証済み。公式ガイドは `v0.1.7-rc.2` から **`0.3.0-rc.2`** まで 25 バージョンを収録。デスクトップ APP は `app.asar` 内蔵ホストを個別検出 |
 | フリート管理ボード | Web / APP インストール済みプラグインとワークスペースのコードをワンクリック走査し、実行状態のライフサイクル行列で表示 |
 | バージョンの権威 | デフォルトではローカルに実装されたホストバージョンに厳格にアンカー（プラン B：ネットワーク要求ゼロ） |
 | 走査の誤検知 | 12 件 → 0（四層ノイズ低減 + 定数の語境界正規表現 + 仮想ガイド重複排除） |
 | 変更 1 件の検証 | 3,600 秒の実ホストコールドスタート → ミリ秒級のインメモリスモークテスト（未ビルド成果物のハード遮断とホストモジュールのフォールバック付き） |
 | ゴーストホスト | ディスクは新コードなのに実行中プロセスが旧コードを動かしているときに警告（バージョン文字列ではなくプロセス起動時刻を比較） |
 | 偽グリーン検出 | `tsconfig` の `paths` が存在しない checkout を指しているときに警告（ローカルゲートが全緑でも実際には壊れている状態） |
-| セルフテスト | 363 個のアサーション、オフラインで実行可能 |
+| セルフテスト | 370 個のアサーション、オフラインで実行可能 |
 | 外部依存 | 0（Node 組み込みモジュール + `git`/`npm` コマンドのみ） |
 | クロスプラットフォーム | macOS、Linux 標準パス、Termux モバイル、コンテナ環境をネイティブサポート（XDG 準拠） |
 | プラグイン生成 | コマンド 1 つで 5 形態の実行可能プラグインを生成し、生成時点で検証 |
@@ -39,7 +39,7 @@ DSH（DeepSeek Harness）は「すべての機能がプラグインとして存�
 
 ### 利点
 
-- **DSH `0.3.0-rc.1` に対応、公式ガイド 23 バージョンを収録**：公式 `docs/upgrade-guide/` と Release Notes を直読みし、`v0.1.7-rc.2` から `0.3.0-alpha.1` までをカバー。npm `next` チャネル最新版 `0.3.0-rc.1` で実機検証済みで、同版の公式ガイド未整備は台帳が明示します。デスクトップ APP は内蔵ホストを個別検出し、Node 要件・React メジャー版・ToolRegistry メソッド・クライアント静的モジュールをパッケージ面から読みます
+- **DSH `0.3.0-rc.2` に対応、公式ガイド 25 バージョンを収録**：公式 `docs/upgrade-guide/` と Release Notes を直読みし、`v0.1.7-rc.2` から `0.3.0-rc.2` までをカバー。npm `latest`/`next` チャネル最新版 `0.3.0-rc.2` で実機検証済み。デスクトップ APP は内蔵ホストを個別検出し、Node 要件・React メジャー版・ToolRegistry メソッド・クライアント静的モジュールをパッケージ面から読みます
 - **ローカル環境の権威アンカー（ネットワーク依存ゼロ）**：デフォルトのバージョン解決はローカルに実装済みの DSH ホストバージョンに厳格に収束（プラン B、外部ネットワーク要求ゼロ）。公式ソースのネットワーク揺らぎと GitHub レート制限を回避。明示的に `--check-upstream` を付けたときだけ上流を確認
 - **フリート全体の多次元管理ボード**：`fleet-sweep.mjs` がワークスペースのソースコード、インストール済み Web プラグイン、APP デスクトッププラグイン、実行中のプロセスを一括走査し、5 段階ライフサイクル行列ボードを出力。`--apply-compat` による一括安全パッチにも対応。APP プラグインは `app.asar` の実同梱パッケージでスイート存在を判定し（npm ツリーの誤用を廃止）、`Deepseek/` のようなワークスペースのグループディレクトリは 1 階層下にプラグインを発見。`~/.dsh/logs` のホスト起動失敗もボードに連携
 - **PR ベースラインの真源ガード**：他プラグインへ PR を出す前に `run-log.mjs sanitize --pr-draft` と `fleet-sweep.mjs --pr-ready` で `origin/HEAD`・npm 最新版・作業ツリーの清潔さを照合し、ローカルが遅延している・未コミット変更があるときは遮断。期限切れコピーからのブランチ作成による上流分岐を防ぐ
@@ -53,7 +53,7 @@ DSH（DeepSeek Harness）は「すべての機能がプラグインとして存�
 - **クロスプラットフォームとコンテナ対応**：絶対パスのハードコードを排除し、Linux 標準パス（`/usr/lib/node_modules`）、Termux（`$PREFIX/lib/node_modules`）、`npm_config_prefix` に対応。環境変数 `DSH_HOST_PATH` / `DSH_LOCATION` での直接上書きと、XDG キャッシュ仕様の厳格な遵守
 - **検証が安い**：インメモリ Cordis スモークテストはミリ秒から秒で結果を出し、実ホストのコールドスタート不要。実際の証拠が必要なときは `--real-smoke` でクリーンな profile への実インストール・実起動を追加
 - **外部依存ゼロ**：Node 組み込みモジュールと `git`/`npm` コマンドのみ。TypeScript も AST ライブラリも HTTP クライアントも不要
-- **再現可能**：363 個のアサーションをオフラインで実行可能。CI は ubuntu / macOS / Windows の 3 プラットフォームで実行し、タグを打つとリリースプレフライトが走る
+- **再現可能**：370 個のアサーションをオフラインで実行可能。CI は ubuntu / macOS / Windows の 3 プラットフォームで実行し、タグを打つとリリースプレフライトが走る
 - **適応だけではない**：`scaffold.mjs` がコマンド 1 つで 5 形態の実行可能プラグインを生成（実基底クラスでのロード検証付き）、`write-gate.mjs` が完成時に「出生証明書」を発行
 - **サイレント失敗にも判定基準あり**：`ghostHost` はプロセス起動時刻とディスク変更時刻を比較して「ディスクは新版、メモリは旧版」を捕捉。`falseGreen` は `tsconfig` の `paths` が存在しない checkout を指すときの TypeScript のサイレントフォールバックを捕捉。どちらも報告のみで判断を代行せず、証拠は出力に書かれる
 - **限界への誠実さ**：スモークテストの合格 ≠ ホスト互換。この一文はツールの出力自体に書かれている
@@ -145,7 +145,7 @@ node scripts/fleet-sweep.mjs --workspace       # ワークスペースのソー�
 node scripts/fleet-sweep.mjs --web             # Web プラットフォームのプラグインのみ
 node scripts/fleet-sweep.mjs --app             # デスクトップ (APP) のプラグインのみ
 node scripts/fleet-sweep.mjs --disabled        # disabled 扱い・未活性のプラグインとその理由
-node scripts/fleet-sweep.mjs --target 0.3.0-rc.1 --apply-compat # 破壊ヒットゼロの package.json を一括修整
+node scripts/fleet-sweep.mjs --target 0.3.0-rc.2 --apply-compat # 破壊ヒットゼロの package.json を一括修整
 node scripts/fleet-sweep.mjs --pr-ready [--offline]  # 元リポジトリへ安全に PR 出せるプラグインを選別（遅延・汚れ作業ツリーは遮断）
 ```
 
@@ -246,7 +246,7 @@ TypeScript も AST ライブラリも HTTP クライアントも不要。Node 20
 セルフテスト:
 
 ```sh
-npm test   # node scripts/self-test.mjs、363 個のアサーション
+npm test   # node scripts/self-test.mjs、370 個のアサーション
 ```
 
 開発者はコミット前ゲートの有効化を推奨（1 回だけ）: `git config core.hooksPath .githooks`——コミットのたびにセルフテストが走り、下流同期のし忘れはその瞬間に止められます。テストケースを増減したあとは `npm run docs:sync` を実行し、アサーション数を SKILL.md と 3 本の README に書き戻します（この数字を書き込むのはこのスクリプトだけです）。

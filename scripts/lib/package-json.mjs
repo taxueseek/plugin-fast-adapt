@@ -6,7 +6,7 @@ import { PKG_PROBE_STATUS } from './run-states.mjs'
 const BOM = '\uFEFF'
 const resolvePkgPath = (dir) => (path.basename(dir) === 'package.json' ? dir : path.join(dir, 'package.json'))
 
-export const readTextStrippingBom = (file) => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+const readTextStrippingBom = (file) => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
 
 export function hasBom(file) {
   try {

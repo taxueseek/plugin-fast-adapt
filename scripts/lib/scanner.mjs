@@ -11,7 +11,7 @@ process.emitWarning = (w, ...rest) => {
 }
 
 export const CODE = 0
-export const COMMENT = 1
+const COMMENT = 1
 export const STRING = 2
 
 const REGEX_PRECEDING = new Set('=([,!&|?{};:+-*%^~<>'.split('').map((c) => c.charCodeAt(0)))
@@ -240,9 +240,6 @@ export function compareVersions(a, b) {
   if (!vb.pre) return -1
   return comparePre(va.pre, vb.pre)
 }
-
-export const isPrerelease = (v) => parseVersion(v).pre !== null
-export const sameMajorMinor = (a, b) => { const va = parseVersion(a), vb = parseVersion(b); return va.major === vb.major && va.minor === vb.minor }
 
 const caretUpper = (v) => v.major > 0 ? { major: v.major + 1, minor: 0, patch: 0, pre: null } : v.minor > 0 ? { major: 0, minor: v.minor + 1, patch: 0, pre: null } : { major: 0, minor: 0, patch: v.patch + 1, pre: null }
 const hasX = (t) => t === undefined || t === 'x' || t === 'X' || t === '*'

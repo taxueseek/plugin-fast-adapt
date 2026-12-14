@@ -1,7 +1,7 @@
 // lib/guide-parser.mjs —— 解析官方 upgrade-guide 与 Release Note，抽取符号锚点。
 import fs from 'node:fs'
 import path from 'node:path'
-import { scanSource, compareVersions } from './scanner.mjs'
+import { compareVersions } from './scanner.mjs'
 
 export function parseGuideMarkdown(text) {
   const fm = {}
@@ -67,7 +67,9 @@ const STRICT_PATTERNS = [
   new RegExp(`\`?(${SYM_PAT})\`?\\s+instead\\s+of\\s+\`?(${SYM_PAT})\`?`, 'g'),
 ]
 const LOOSE_NEW_RE = /\b(?:with|using|by|into)\s+(`?\[?[a-zA-Z_][\w$]*(?:\.[a-zA-Z_][\w$]*)*(?:\[[a-zA-Z_][\w$.]*\])?\]?(?:\([^)]*\))?`?)(?:\s+and\s+(`?\[?[a-zA-Z_][\w$]*(?:\.[a-zA-Z_][\w$]*)*(?:\[[a-zA-Z_][\w$.]*\])?\]?(?:\([^)]*\))?`?))?/g
-const BACKTICK_NEW_RE = /(?<!\breferences\s)\b(?:to(?:\s+a|\s+an)?|use)\s+`(\[?[a-zA-Z_][\w$]*(?:\.[a-zA-Z_][\w$]*)*(?:\[[a-zA-Z_][\w$.]*\])?\]?(?:\([^)]*\))?)`/g
+const BACKTICK_ITEM_PAT = `\`(\\[?[a-zA-Z_][\\w$]*(?:\\.[a-zA-Z_][\\w$]*)*(?:\\[[a-zA-Z_][\\w$.]*\\])?\\]?(?:\\([^)]*\\))?)\``
+const BACKTICK_NEW_LIST_RE = new RegExp(`(?<!\\breferences\\s)\\b(?:to(?:\\s+a|\\s+an)?|uses?)\\s+(${BACKTICK_ITEM_PAT}(?:(?:,\\s*(?:or\\s+|and\\s+)?|\\s+(?:or|and)\\s+)${BACKTICK_ITEM_PAT})*)`, 'g')
+const UI_BREADCRUMB_WORD_RE = /^[A-Z][a-z]+$/
 
 function findReplacements(migrationText) {
   const pairs = []
@@ -76,7 +78,10 @@ function findReplacements(migrationText) {
       if (!m[1] || !m[2] || m[1] === m[2]) continue
       if (idx === 0) for (const oldRaw of m[1].split(/\s+or\s+/i)) pairs.push([oldRaw, m[2]])
       else if (idx === 2) pairs.push([m[2], m[1]])
-      else pairs.push([m[1], m[2]])
+      else {
+        if (m[0].includes('→') && !m[0].includes('`') && UI_BREADCRUMB_WORD_RE.test(m[1]) && UI_BREADCRUMB_WORD_RE.test(m[2])) continue
+        pairs.push([m[1], m[2]])
+      }
     }
   }
   const isCode = (raw) => raw.startsWith('`') || /[A-Z_.\[\]]/.test(raw)
@@ -84,7 +89,16 @@ function findReplacements(migrationText) {
     if (m[1] && isCode(m[1])) pairs.push([null, m[1]])
     if (m[2] && isCode(m[2])) pairs.push([null, m[2]])
   }
-  for (const m of migrationText.matchAll(BACKTICK_NEW_RE)) pairs.push([null, m[1]])
+  for (const m of migrationText.matchAll(BACKTICK_NEW_LIST_RE)) {
+    const items = [...m[1].matchAll(new RegExp(BACKTICK_ITEM_PAT, 'g'))].map((x) => x[1])
+    const firstNorm = normalizeSymbol(items[0])
+    const dotPrefix = firstNorm.includes('.') ? firstNorm.slice(0, firstNorm.lastIndexOf('.') + 1) : ''
+    for (const item of items) {
+      pairs.push([null, item])
+      const norm = normalizeSymbol(item)
+      if (dotPrefix && norm && !norm.includes('.')) pairs.push([null, `${dotPrefix}${norm}`])
+    }
+  }
   return pairs
 }
 
@@ -237,10 +251,4 @@ export function listGuideVersions(guideRoot, { releasesDir = null } = {}) {
     } catch {}
   }
   return [...versions].sort((a, b) => compareVersions(a.replace(/^v/, ''), b.replace(/^v/, '')))
-}
-
-export function parserSelfCheck() {
-  const sample = `---\nkind: upgrade-guide\ndescription: "test"\n---\n# T\n\n## Change\n\nUse \`@deepseek-ai/dsh-settings\` and call installBundle(spec).\n\n## Migration\n\n1. Replace installBundle(spec) with removeBundle(name) then installBundle(spec).\n2. Handle error.code 'already-installed'.\n`
-  const parsed = parseGuideMarkdown(sample)
-  return { parsed, anchors: extractAnchors(parsed.change, parsed.migration), scan: scanSource(sample) }
 }

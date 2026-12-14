@@ -18,7 +18,7 @@ const SKIP = new Set(['node_modules', '.git', 'dist', '.trash', 'coverage'])
 export const listFixtures = (dir = FIXTURES_DIR) =>
   fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : []
 export const loadExpected = (id, dir = FIXTURES_DIR) => JSON.parse(fs.readFileSync(path.join(dir, id, 'expected.json'), 'utf8'))
-export const inputDir = (id, dir = FIXTURES_DIR) => path.join(dir, id, 'input')
+const inputDir = (id, dir = FIXTURES_DIR) => path.join(dir, id, 'input')
 
 function evaluateAssert(expr, scope) {
   const names = Object.keys(scope)

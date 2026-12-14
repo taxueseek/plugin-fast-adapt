@@ -2,8 +2,9 @@
 // plugin-audit.mjs —— 五维插件性能/弹性/预算/生命周期/常设规则审计与 peer/compat 建议。
 import fs from 'node:fs'
 import path from 'node:path'
-import { printJson, scanSource, satisfiesRange, packageBase, parseVersion, isDshHostPackage, isPluginForm } from './lib/scanner.mjs'
-import { findSourceFiles, pickScanRoots, scanPluginFromGuideRoot } from './code-scan.mjs'
+import { printJson, satisfiesRange, packageBase, parseVersion, isDshHostPackage, isPluginForm } from './lib/scanner.mjs'
+import { scanPluginFromGuideRoot } from './code-scan.mjs'
+import { createPluginSnapshot } from './lib/plugin-snapshot.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
 import { packageOnHost, resolvePackageSubpathOnHost } from './lib/host-scope.mjs'
 import { probeHostCapabilities } from './lib/host-capabilities.mjs'
@@ -20,21 +21,6 @@ const SYNC_IO_CALLS = new Set(['readFileSync', 'writeFileSync', 'appendFileSync'
 const UNMANAGED_LISTENER_CHAINS = new Set(['process.on', 'process.addListener', 'window.addEventListener', 'document.addEventListener', 'globalThis.addEventListener', 'fs.watch', 'chokidar.watch'])
 const EXEMPT_ON_RECEIVERS = new Set(['ctx', 'context', 'req', 'res', 'request', 'response'])
 const STRICT_PEER_PKGS = new Set(['cordis', 'schemastery', '@deepseek-ai/dsh', '@deepseek-ai/cordis'])
-
-function isCompiledBundle(rel, source) {
-  if (source.length <= 128 * 1024) return false
-  if (/(?:^|\/)(?:lib|dist)\//.test(rel.split(path.sep).join('/'))) return true
-  let lines = 1
-  for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++
-  return source.length / lines > 300
-}
-
-function extractImportsFast(source) {
-  const imports = [], re = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]([^'"\n]{1,200})['"]/g
-  let m
-  while ((m = re.exec(source)) !== null) imports.push({ source: m[1], kind: 'value' })
-  return imports
-}
 
 let hostLibTextCache = null, hostLibTextResolved = false
 function getHostLibText() {
@@ -143,7 +129,7 @@ function analyzePatchYamlJs(patchContent) {
   return { forbiddenHits, disabledLiteralHits }
 }
 
-export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null, hostLibText = undefined, hostInfo = undefined, capabilities = undefined } = {}) {
+export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null, hostLibText = undefined, hostInfo = undefined, capabilities = undefined, snapshot = null } = {}) {
   const root = path.resolve(pluginDir), pkgPath = path.join(root, 'package.json')
   if (!fs.existsSync(pkgPath)) throw new Error(`找不到 package.json: ${pkgPath}`)
   const pkg = readPackageJsonStrict(pkgPath)
@@ -188,7 +174,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
     } catch {}
   }
 
-  const files = pickScanRoots(root).flatMap((r) => findSourceFiles(r))
+  const snap = snapshot || createPluginSnapshot(root)
   const hostLibTextResolved = hostLibText !== undefined ? hostLibText : getHostLibText()
   const hostInfoResolved = hostInfo !== undefined ? hostInfo : findGlobalDsh()
   const targetVer = targetVersion || scanResult?.window?.targetVersion || null
@@ -201,12 +187,11 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   const clientExternals = new Set([...CLIENT_PLATFORM_MODULES, ...(caps?.clientStaticModules ?? []), ...(Array.isArray(pkg.dsh?.client?.external) ? pkg.dsh.client.external : []), ...(Array.isArray(pkg.dsh?.client?.inject) ? pkg.dsh.client.inject : [])])
   const sourceFiles = []
 
-  for (const file of files) {
-    const rel = path.relative(root, file), normRel = rel.split(path.sep).join('/')
+  for (const entry of snap.entries) {
+    const { rel, normRel, source, bundled } = entry
     const isClientFile = /(?:^|[\\/])(?:client|web|ui)(?:[\\/]|\.|$)|\.client\.[jt]sx?$|\.tsx$/i.test(rel)
-    const source = fs.readFileSync(file, 'utf8'), bundled = isCompiledBundle(rel, source)
     const standaloneCli = isStandaloneCliFile(normRel, source, scriptRoles)
-    const scanned = bundled ? { imports: extractImportsFast(source), calls: [], memberAccess: [], strings: [] } : scanSource(source)
+    const scanned = entry.scanAudit()
     if (!bundled) sourceFiles.push({ file: normRel, source, lexical: scanned._lexical, standaloneCli })
 
     const callNames = new Set(scanned.calls.map((c) => c.name))
@@ -347,7 +332,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   report.findings.push(...stdRes.findings)
   report.scores.standards = standardsScore(stdRes.findings)
   report.overallScore = Math.round((report.scores.performance + report.scores.resilience + report.scores.contextBudget + report.scores.lifecycle + report.scores.standards) / 5)
-  report.scannedFiles = files.length
+  report.scannedFiles = snap.entries.length
   report.peerPatch = peerPatchFor(pkg, targetVer)
   report.compatPatch = compatPatch
 

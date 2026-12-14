@@ -2,9 +2,9 @@
 // fix-peer-deps.mjs —— 批量把宿主核心包从 dependencies 挪进 peerDependencies（默认 dry-run）。
 import fs from 'node:fs'
 import path from 'node:path'
-import { planPeerFix, PEER_ONLY_PACKAGES } from './lib/peer-fix.mjs'
+import { PEER_ONLY_PACKAGES } from './lib/peer-fix.mjs'
+import { planCodemods, applyCodemodPlan } from './lib/codemod.mjs'
 import { printJson } from './lib/scanner.mjs'
-import { backupBeforeWrite } from './lib/backup.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 
@@ -65,17 +65,16 @@ export function runFixPeerDeps(argv = process.argv.slice(2)) {
   const results = []
   for (const t of targets) {
     try {
-      const plan = planPeerFix(readPackageJsonStrict(t.dir))
-      if (plan.moves.length) results.push({ dir: t.dir, name: t.name, moves: plan.moves, files: plan.files, description: plan.description })
+      const plan = planCodemods(t.dir, { pkg: readPackageJsonStrict(t.dir), rules: ['peer-deps'] })
+      if (plan.moves.length) results.push({ dir: t.dir, name: t.name, plan, moves: plan.moves })
     } catch (err) { results.push({ dir: t.dir, name: t.name, error: `package.json 读不出来：${err.message}` }) }
   }
   const fixable = results.filter((r) => r.moves?.length), unreadable = results.filter((r) => r.error), applied = []
   if (args.apply) {
     for (const r of fixable) {
       try {
-        const backup = backupBeforeWrite(r.dir, ['package.json'])
-        for (const [rel, content] of Object.entries(r.files)) fs.writeFileSync(path.join(r.dir, rel), content)
-        applied.push({ dir: r.dir, name: r.name, moves: r.moves.length, ...backup })
+        const res = applyCodemodPlan(r.dir, r.plan)
+        applied.push({ dir: r.dir, name: r.name, moves: r.moves.length, ...res })
       } catch (err) { applied.push({ dir: r.dir, name: r.name, error: err.message }) }
     }
   }

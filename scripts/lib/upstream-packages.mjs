@@ -24,6 +24,8 @@ const UPSTREAM_PACKAGES = Object.freeze([
   { name: '@deepseek-ai/dsh-tool-office', removed: true },
   // v0.3.0-alpha.1 移除：实验性撤回重做 bundle 及 ctx.rewind / rewind Remote
   { name: '@deepseek-ai/dsh-client-ui-rewind', removed: true },
+  // v0.3.0-rc.1 退役：Computer use 转为内置插件开关 ui-cua.enabled
+  { name: '@deepseek-ai/dsh-cua-bundle', removed: true },
   // 上游保留，但属非核心包：普通插件强依赖它等于把宿主内部实现当契约
   { name: '@deepseek-ai/dsh-session-query', removed: false },
 ])

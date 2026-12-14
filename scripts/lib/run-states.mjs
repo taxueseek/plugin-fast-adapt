@@ -39,7 +39,6 @@ export const ALL_STATUSES = Object.freeze([
 ])
 
 export const isFailureStatus = (s) => s === STAGE_STATUS.ERROR || s === TYPECHECK_STATUS.FAIL || s === SMOKE_STATUS.FAIL || s === SMOKE_STATUS.ERROR
-export const isUnknownStatus = (s) => s === STAGE_STATUS.SKIPPED
 
 export function phasesOf(record) {
   const d = record.phases
