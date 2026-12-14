@@ -377,6 +377,28 @@ function readRunningDshProcesses() {
   return running
 }
 
+export function probeCuaReadiness({ globalDsh = null, desktopApp = null, profiles = [], installedPlugins = [], overlayFindings = [], platform = process.platform, release = os.release() } = {}) {
+  const isWsl = platform === 'linux' && /microsoft/i.test(release)
+  const macMajor = platform === 'darwin' ? Number(String(release).split('.')[0]) : 0
+  const supportedOs = (platform === 'darwin' && macMajor >= 23) || (platform === 'win32' && process.arch === 'x64')
+  const effectiveHost = globalDsh?.version || desktopApp?.hostVersion || null
+  const hostReady = Boolean(effectiveHost && compareVersions(effectiveHost, '0.3.0-rc.2') >= 0)
+  const cuaMcpProfile = profiles.includes('cua-mcp')
+  const uiCuaEnabled = installedPlugins.some(({ patchFile }) => {
+    try {
+      const txt = patchFile && fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : ''
+      return /ui-cua[\s\S]{0,160}enabled:\s*true/.test(txt)
+    } catch { return false }
+  })
+  const retiredBundleResidual = overlayFindings.some((f) => RETIRED_PACKAGES.has(f.package) && f.package.endsWith('-cua-bundle'))
+  const verdict = !supportedOs ? 'unsupported-os' : !hostReady ? 'needs-upgrade' : (uiCuaEnabled || cuaMcpProfile) ? 'ready' : 'needs-enable'
+  return {
+    supportedOs, isWsl, hostReady, effectiveHost, uiCuaEnabled, cuaMcpProfile, retiredBundleResidual, verdict,
+    mcpCommand: 'dsh --profile cua-mcp',
+    consentEnv: 'DSH_CUA_CONSENT=elicit',
+  }
+}
+
 export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = false, skipActivation = false, skipProcesses = false } = {}) {
   const globalDsh = findGlobalDsh()
   const cliVersion = globalDsh?.source === 'node_modules' ? resolveDshCliVersion({ timeout: 1500 }) : null
@@ -419,9 +441,10 @@ export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = fal
   const hostCaps = probeHostCapabilities(globalDsh)
   const deskCaps = desktopApp?.appPath ? probeHostCapabilities(globalDsh, { appPath: desktopApp.appPath }) : null
   const serCaps = (c) => (c ? { ...c, clientStaticModules: [...c.clientStaticModules] } : null)
+  const cua = probeCuaReadiness({ globalDsh, desktopApp, profiles, installedPlugins, overlayFindings })
   return {
     timestamp: new Date().toISOString(), globalDsh, hostCapabilities: serCaps(hostCaps), nodeRuntime: checkNodeRuntime(globalDsh, process.version, hostCaps),
-    desktopApp, desktopCapabilities: serCaps(deskCaps), ghostHost: checkGhostHost(globalDsh, runningProcesses),
+    desktopApp, desktopCapabilities: serCaps(deskCaps), cua, ghostHost: checkGhostHost(globalDsh, runningProcesses),
     falseGreen: (skipTsconfig || !hasTarget) ? { checked: false, tsconfigs: [], findings: [], count: 0 } : checkTsconfigFalseGreen(targetDir),
     profiles, overlayFindings, sharedFarmFindings, runningProcesses, installedPlugins, activation,
     target: hasTarget ? { dir: path.resolve(targetDir), package: pluginPkg?.name || null, version: pluginPkg?.version || null, peerWindows } : null,

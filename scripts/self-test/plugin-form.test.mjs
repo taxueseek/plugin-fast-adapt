@@ -185,7 +185,7 @@ test('插件形态：commands 已就绪时注册命令并遵循 dsh-commands 契
   apply(fakeCtx, {})
   assert.deepStrictEqual(
     registeredTools.map((t) => t.name),
-    ['dsh_fast_adapt_audit', 'dsh_fast_adapt_doctor', 'dsh_fast_adapt_smoke'],
+    ['dsh_fast_adapt_audit', 'dsh_fast_adapt_doctor', 'dsh_fast_adapt_smoke', 'dsh_fast_adapt_batch'],
   )
   assert.deepStrictEqual(registered.map((c) => c.name), ['fast-adapt', 'fast-audit'])
   const prevNoLog = process.env.DSH_PFA_NO_LOG

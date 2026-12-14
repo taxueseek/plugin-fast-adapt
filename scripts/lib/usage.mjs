@@ -32,3 +32,22 @@ export function usageError(usage, detail = null, code = 2) {
   process.stderr.write(`${detail ? `${detail}\n` : ''}${usage}\n`)
   process.exit(code)
 }
+
+/**
+ * 声明式 CLI 参数解析：统一处理布尔开关、键值参数、位置参数、-h/--help 与未知开关报错。
+ */
+export function parseCliFlags(argv, { booleans = [], values = [], usage = '', exitCode = 2, formatUnknown = (a) => `未知参数「${a}」` } = {}) {
+  const boolSet = new Set(booleans), valSet = new Set(values)
+  const flags = {}, positional = []
+  let help = false
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--help' || a === '-h') { help = true; continue }
+    if (!a.startsWith('-')) { positional.push(a); continue }
+    const name = a.startsWith('--') ? a.slice(2) : a
+    if (boolSet.has(name)) flags[name] = true
+    else if (valSet.has(name)) flags[name] = argv[++i] ?? null
+    else usageError(usage, formatUnknown(a), exitCode)
+  }
+  return { flags, positional, help }
+}

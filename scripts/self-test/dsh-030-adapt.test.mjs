@@ -13,8 +13,8 @@ import { diagnoseLogs, parseInactiveEntries, parseSkippedBundles, sliceLatestBoo
 import { correlateRuns } from '../run-log.mjs'
 import { inspectPluginItem } from '../fleet-sweep.mjs'
 import { execFileSync } from 'node:child_process'
-import { parsePatchEntries, probeEnvironment, scanOverlay } from '../env-doctor.mjs'
-import { extractAnchors, parseGuideMarkdown } from '../lib/guide-parser.mjs'
+import { parsePatchEntries, probeCuaReadiness, probeEnvironment, scanOverlay } from '../env-doctor.mjs'
+import { extractAnchors, listGuideVersions, loadGuides, parseGuideMarkdown } from '../lib/guide-parser.mjs'
 import { createPluginSnapshot } from '../lib/plugin-snapshot.mjs'
 import { scanPlugin } from '../code-scan.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
@@ -378,4 +378,63 @@ test('run.mjs --fix：一步编排支持 dry-run 与 --apply 备份修补', () =
   const updatedPkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
   assert.strictEqual(updatedPkg.dependencies?.['@deepseek-ai/dsh'], undefined)
   assert.strictEqual(updatedPkg.peerDependencies?.['@deepseek-ai/dsh'], '^0.3.0-rc.2')
+})
+
+test('env-doctor：probeCuaReadiness 按平台、宿主版本与配置准确判定 CUA 就绪度', () => {
+  const ready = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.2' }, profiles: ['web', 'cua-mcp'], platform: 'darwin', release: '24.3.0' })
+  assert.strictEqual(ready.verdict, 'ready')
+  assert.strictEqual(ready.cuaMcpProfile, true)
+
+  const needEnable = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.2' }, profiles: ['web'], platform: 'darwin', release: '24.3.0' })
+  assert.strictEqual(needEnable.verdict, 'needs-enable')
+
+  const needUpgrade = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.1' }, profiles: ['cua-mcp'], platform: 'darwin', release: '24.3.0' })
+  assert.strictEqual(needUpgrade.verdict, 'needs-upgrade')
+
+  const wsl = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.2' }, profiles: ['cua-mcp'], platform: 'linux', release: '5.15.0-microsoft-standard-WSL2' })
+  assert.strictEqual(wsl.verdict, 'unsupported-os')
+  assert.strictEqual(wsl.isWsl, true)
+})
+
+test('lib/index.js：dsh_fast_adapt_batch 单回合批量审查多个插件并产出 CUA 验收单', async () => {
+  const registeredTools = []
+  apply({ provide() {}, tools: { register: (t) => { registeredTools.push(t); return () => {} } }, get() { return null }, on() { return () => {} } }, {})
+  const batchTool = registeredTools.find((t) => t.name === 'dsh_fast_adapt_batch')
+  assert.ok(batchTool, '应注册 dsh_fast_adapt_batch 工具')
+
+  const p1 = mkTmp('batch-core')
+  fs.writeFileSync(path.join(p1, 'package.json'), JSON.stringify({ name: 'batch-core-demo', version: '0.1.0', type: 'module', main: './index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' } }))
+  fs.writeFileSync(path.join(p1, 'index.js'), 'export const name = "batch-core-demo"\nexport function apply() {}\n')
+
+  const p2 = mkTmp('batch-ui')
+  fs.writeFileSync(path.join(p2, 'package.json'), JSON.stringify({
+    name: 'batch-ui-demo', version: '0.1.0', type: 'module', main: './index.js',
+    dsh: { client: { entry: './index.js' } },
+    dependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' },
+  }))
+  fs.writeFileSync(path.join(p2, 'index.js'), 'export const name = "batch-ui-demo"\nexport function apply() {}\n')
+
+  const out = await batchTool.execute({ pluginDirs: [p1, p2], fix: true })
+  assertMatchesToolOutputSchema(batchTool.output.schema, out, 'batch')
+  assert.strictEqual(out.total, 2)
+  const r1 = out.results.find((r) => r.plugin.startsWith('batch-core-demo'))
+  const r2 = out.results.find((r) => r.plugin.startsWith('batch-ui-demo'))
+  assert.strictEqual(r1.cuaVerify, undefined, '非客户端插件不应生成 CUA 验收单')
+  assert.ok(r2.cuaVerify && r2.cuaVerify.mcp === 'dsh --profile cua-mcp', '客户端插件应生成 CUA 验收单')
+  assert.strictEqual(r2.fix.moves, 1, 'fix=true 应检出 peer-deps 迁移')
+})
+
+test('guide-parser：预编译指南索引缓存命中且目录变更自动失效', () => {
+  const gRoot = mkTmp('guide-idx')
+  const v1 = path.join(gRoot, 'v0.3.0-rc.1', 'cua-retired')
+  fs.mkdirSync(v1, { recursive: true })
+  fs.writeFileSync(path.join(v1, 'guide.md'), '# Retired\n\n## Change\n\nRemoved `@deepseek-ai/dsh-cua-bundle`.\n\n## Migration\n\n1. Remove it.\n')
+  assert.deepStrictEqual(listGuideVersions(gRoot), ['v0.3.0-rc.1'])
+  assert.strictEqual(loadGuides(gRoot, 'v0.3.0-rc.1').length, 1)
+
+  const v2 = path.join(gRoot, 'v0.3.0-rc.2', 'agent-reg')
+  fs.mkdirSync(v2, { recursive: true })
+  fs.writeFileSync(path.join(v2, 'guide.md'), '# Agent\n\n## Change\n\nRemoved `ctx.agents.register`.\n\n## Migration\n\n1. Use `registerTestAgent`.\n')
+  assert.deepStrictEqual(listGuideVersions(gRoot), ['v0.3.0-rc.1', 'v0.3.0-rc.2'])
+  assert.strictEqual(loadGuides(gRoot, 'v0.3.0-rc.2')[0].anchors.members[0], 'ctx.agents.register')
 })

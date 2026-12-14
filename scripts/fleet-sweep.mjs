@@ -12,6 +12,7 @@ import { diagnoseLogs } from './log-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { usageError } from './lib/usage.mjs'
 import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
+import { cacheRoot } from './lib/cache-root.mjs'
 import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
 import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
@@ -299,6 +300,64 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   }
 }
 
+function dirFingerprint(dir) {
+  if (!dir) return null
+  const parts = []
+  for (const rel of ['package.json', 'cordis.patch.yml', 'src', 'lib', 'dist', 'client', 'web', 'ui']) {
+    try {
+      const st = fs.statSync(path.join(dir, rel))
+      parts.push(`${rel}:${Math.trunc(st.mtimeMs)}:${st.size}`)
+    } catch {}
+  }
+  return parts.join('|')
+}
+
+function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = null } = {}) {
+  const mem = new Map()
+  if (process.env.DSH_PFA_NO_CACHE === '1') return { get: (k) => mem.get(k), set: (k, v) => mem.set(k, v), flush() {} }
+  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v1.json')
+  const envStamp = `${toolStamp().tool?.version || '0'}\0${hostVersion || ''}\0${desktopHostVersion || ''}`
+  let disk = { envStamp, entries: {} }, dirty = false
+  try {
+    if (fs.existsSync(cacheFile)) {
+      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))
+      if (parsed?.envStamp === envStamp && parsed.entries && typeof parsed.entries === 'object') disk = parsed
+    }
+  } catch {}
+  const dirFromKey = (k) => (k && !k.startsWith('pkg:') ? k.split('\0')[0] : null)
+  const slimAudit = (a) => a && ({ overallScore: a.overallScore, scores: a.scores, findings: a.findings, peerPatch: a.peerPatch, compatPatch: a.compatPatch, ...(a.unloadResidual ? { unloadResidual: true } : {}), ...(a.hostBundled ? { hostBundled: true } : {}) })
+  return {
+    get(k) {
+      if (mem.has(k)) return mem.get(k)
+      const dir = dirFromKey(k)
+      const rec = dir ? disk.entries[k] : null
+      if (!rec) return undefined
+      if (rec.fp !== dirFingerprint(dir)) { delete disk.entries[k]; dirty = true; return undefined }
+      const val = { build: rec.build, audit: rec.audit }
+      mem.set(k, val)
+      return val
+    },
+    set(k, v) {
+      mem.set(k, v)
+      const dir = dirFromKey(k)
+      if (!dir) return
+      const fp = dirFingerprint(dir)
+      if (!fp) return
+      disk.entries[k] = { fp, build: v.build, audit: slimAudit(v.audit) }
+      dirty = true
+    },
+    flush() {
+      if (!dirty) return
+      try {
+        const keys = Object.keys(disk.entries)
+        if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete disk.entries[k]
+        fs.mkdirSync(path.dirname(cacheFile), { recursive: true })
+        fs.writeFileSync(cacheFile, JSON.stringify(disk), 'utf8')
+      } catch {}
+    },
+  }
+}
+
 export async function runFleetSweep(argv = process.argv.slice(2)) {
   const startedAt = Date.now(), args = parseArgs(argv)
   const envData = probeEnvironment(process.cwd(), { skipTsconfig: true, skipActivation: true })
@@ -339,8 +398,9 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
 
   let hostScopePackages = null
   if (hostInfo?.location) try { hostScopePackages = new Set(fs.readdirSync(path.join(hostInfo.location, 'node_modules', '@deepseek-ai'))) } catch {}
-  const auditCache = new Map()
+  const auditCache = createPersistentAuditCache({ hostVersion: hostInfo?.version, desktopHostVersion: envData?.desktopApp?.hostVersion })
   let items = rawList.map((item) => inspectPluginItem(item, { hostInfo, targetVersion: targetVer, envData, applyCompat: args.applyCompat, auditCache, asarPackages, hostScopePackages, logFailures, logFailuresByDir, logFailuresByProfile, logFailuresByDirByProfile }))
+  auditCache.flush()
 
   if (args.profile) items = items.filter((x) => x.profile === args.profile)
   if (args.filterWeb) items = items.filter((x) => x.platform === 'web')

@@ -19,6 +19,7 @@ import { extractHostSignature, saveCachedSignature, loadCachedSignature, diffTyp
 import { listGuideVersions } from './lib/guide-parser.mjs'
 import { createPluginSnapshot } from './lib/plugin-snapshot.mjs'
 import { planCodemods, applyCodemodPlan } from './lib/codemod.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 const TOOL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SPAWN_SHELL = process.platform === 'win32'
@@ -26,22 +27,14 @@ const toolPkg = readPackageJson(TOOL_DIR)
 const toolVersion = toolPkg?.version ?? null
 const currentToolVersion = toolVersion || '0.0.0'
 
-const VALUE_FLAGS = new Set(['target', 'from', 'profile'])
-const BOOLEAN_FLAGS = new Set(['offline', 'no-clone', 'no-smoke', 'no-typecheck', 'no-log', 'real-smoke', 'strict', 'help', 'force', 'check-upstream', 'compact', 'run-tests', 'fix', 'apply'])
-const USAGE = '用法: node scripts/run.mjs <插件目录> [<插件目录2> ...] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--no-clone] [--no-smoke] [--no-typecheck] [--no-log] [--real-smoke] [--run-tests] [--fix [--apply]] [--offline] [--strict] [--force] [--check-upstream] [--compact]'
+const VALUE_FLAGS = ['target', 'from', 'profile']
+const BOOLEAN_FLAGS = ['offline', 'no-clone', 'no-smoke', 'no-typecheck', 'no-log', 'real-smoke', 'strict', 'force', 'check-upstream', 'compact', 'run-tests', 'fix', 'apply', 'cua-plan']
+const USAGE = '用法: node scripts/run.mjs <插件目录> [<插件目录2> ...] [--target <版本>] [--from <版本>] [--profile <web|desktop>] [--no-clone] [--no-smoke] [--no-typecheck] [--no-log] [--real-smoke] [--run-tests] [--fix [--apply]] [--cua-plan] [--offline] [--strict] [--force] [--check-upstream] [--compact]'
 
-const positional = [], parsedFlags = {}
-for (let i = 2; i < process.argv.length; i++) {
-  const arg = process.argv[i]
-  if (!arg.startsWith('--')) { positional.push(arg); continue }
-  const name = arg.slice(2)
-  parsedFlags[name] = VALUE_FLAGS.has(name) ? (process.argv[++i] ?? null) : true
-}
-const unknown = Object.keys(parsedFlags).filter((n) => !VALUE_FLAGS.has(n) && !BOOLEAN_FLAGS.has(n))
-if (unknown.length) { process.stderr.write(`未知参数: ${unknown.map((n) => `--${n}`).join('、')}\n${USAGE}\n`); process.exit(1) }
+const { flags: parsedFlags, positional, help: wantHelp } = parseCliFlags(process.argv.slice(2), { booleans: BOOLEAN_FLAGS, values: VALUE_FLAGS, usage: USAGE, exitCode: 1, formatUnknown: (a) => `未知参数: ${a}` })
 const flag = (n) => parsedFlags[n] === true
-const valueOf = (n) => (VALUE_FLAGS.has(n) ? (parsedFlags[n] ?? null) : null)
-if (flag('help')) { (flag('compact') ? process.stderr : process.stdout).write(`${USAGE}\n`); process.exit(0) }
+const valueOf = (n) => (VALUE_FLAGS.includes(n) ? (parsedFlags[n] ?? null) : null)
+if (wantHelp) { (flag('compact') ? process.stderr : process.stdout).write(`${USAGE}\n`); process.exit(0) }
 
 const targetDirs = (positional.length ? positional : [process.cwd()]).map((d) => path.resolve(d))
 for (const dir of targetDirs) {
@@ -337,6 +330,14 @@ async function runSinglePlugin(pluginDir, shared = {}) {
     : windowLocal && windowTarget ? '无指南根或无窗口' : '扫描窗口缺失（本机宿主版本或目标版本未定）'
   const coverage = buildCoverage(scanResult, windowLocal, windowTarget, scanResult ? null : skipReason)
 
+  const cuaPlan = (flag('cua-plan') && pluginPkg?.dsh?.client) ? {
+    target: 'DeepSeek Harness',
+    profile: selectedProfile || 'desktop',
+    cuaReadiness: env.cua?.verdict || 'unknown',
+    mcp: { command: env.cua?.mcpCommand || 'dsh --profile cua-mcp', env: { DSH_CUA_CONSENT: 'elicit' } },
+    checks: ['确认插件在侧栏/插件列表已加载无报错', '验证客户端槽位与设置页正常渲染', '核对控制台无未捕获异常'],
+  } : null
+
   const report = {
     time: new Date().toISOString(), plugin: { name: pluginPkg.name, version: pluginPkg.version, dir: pluginDir }, tool: { version: toolVersion },
     host: { version: hostVersion, ...(selectedProfile ? { profile: selectedProfile, source: hostSource } : {}), officialTarget, versionVerdict: versionResult?.resolution?.verdict ?? null, versionReason: versionResult?.resolution?.reason ?? null },
@@ -348,6 +349,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
       : { findingCount: null, skipped: true, reason: skipReason, coverage, error: Boolean(stages.guides?.error || stages.scan?.error) },
     audit: auditReport ? { scores: auditReport.scores, overallScore: auditReport.overallScore, priorityCounts: auditReport.priorityCounts, findings: auditReport.findings, versionAdvice: auditReport.versionAdvice ?? null, peerPatch: auditReport.peerPatch ?? null, compatPatch: auditReport.compatPatch ?? null } : null,
     ...(fixReport ? { fix: fixReport } : {}),
+    ...(cuaPlan ? { cuaVerifyPlan: cuaPlan } : {}),
     smoke: projectSmokeReport(smokeResult, stages.smoke),
     typecheck: stages.typecheck ?? { skipped: true },
     ...(stages.tests ? { tests: stages.tests } : {}), realSmoke, durationMs: Date.now() - startedAt,
@@ -405,6 +407,7 @@ async function runSinglePlugin(pluginDir, shared = {}) {
       smoke: report.smoke?.success != null ? { success: report.smoke.success, stage: report.smoke.stage, durationMs: report.smoke.durationMs } : { skipped: true },
       typecheck: report.typecheck?.status ?? TYPECHECK_STATUS.SKIPPED, realSmoke: realSmoke ? { status: realSmoke.status } : undefined,
       ...(fixReport ? { fix: fixReport } : {}),
+      ...(cuaPlan ? { cuaVerifyPlan: cuaPlan } : {}),
       blockers, verdict: exitFail ? 'FAIL' : 'PASS',
     }
   }
@@ -422,14 +425,10 @@ if (targetDirs.length === 1) {
 } else {
   const batchStarted = Date.now()
   const shared = { batch: true, baseEnv: probeEnvironment(targetDirs[0], { skipActivation: true, skipTsconfig: true }), guideCache: new Map(), curSig: null }
-  const results = []
-  let failed = 0
-  for (const dir of targetDirs) {
-    const res = await runSinglePlugin(dir, shared)
-    if (res.exitFail) failed++
-    results.push(res.output)
-    process.stderr.write(`${res.exitFail ? '[FAIL]' : '[PASS]'} ${res.verdictLines[0]}\n`)
-  }
+  const batchRes = await Promise.all(targetDirs.map((dir) => runSinglePlugin(dir, shared)))
+  const results = batchRes.map((r) => r.output)
+  const failed = batchRes.filter((r) => r.exitFail).length
+  for (const res of batchRes) process.stderr.write(`${res.exitFail ? '[FAIL]' : '[PASS]'} ${res.verdictLines[0]}\n`)
   const summary = { batch: true, count: results.length, passed: results.length - failed, failed, durationMs: Date.now() - batchStarted, results }
   printJson(summary)
   process.stderr.write(`\n[批处理完成] 共 ${summary.count} 个插件：${summary.passed} 通过，${summary.failed} 阻断，总耗时 ${summary.durationMs}ms\n`)

@@ -7,22 +7,10 @@ import { planCodemods, applyCodemodPlan } from './lib/codemod.mjs'
 import { printJson } from './lib/scanner.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 const CORE_PEER_SET = new Set(PEER_ONLY_PACKAGES)
 const USAGE = '用法: node scripts/fix-peer-deps.mjs [目录...] [--installed] [--apply] [--json]'
-
-function parseArgs(argv) {
-  const out = { dirs: [], installed: false, apply: false, json: false, help: false }
-  for (const a of argv) {
-    if (a === '--installed') out.installed = true
-    else if (a === '--apply') out.apply = true
-    else if (a === '--json') out.json = true
-    else if (a === '--help' || a === '-h') out.help = true
-    else if (a.startsWith('--')) { process.stderr.write(`未知参数「${a}」\n${USAGE}\n`); process.exit(1) }
-    else out.dirs.push(a)
-  }
-  return out
-}
 
 const isInstalledDshPluginPkg = (pkg) => {
   if (!pkg || typeof pkg !== 'object') return false
@@ -55,7 +43,8 @@ function listInstalledPluginDirs() {
 }
 
 export function runFixPeerDeps(argv = process.argv.slice(2)) {
-  const args = parseArgs(argv)
+  const { flags, positional, help } = parseCliFlags(argv, { booleans: ['installed', 'apply', 'json'], usage: USAGE, exitCode: 1 })
+  const args = { dirs: positional, installed: Boolean(flags.installed), apply: Boolean(flags.apply), json: Boolean(flags.json), help }
   if (args.help) { process.stderr.write(`${USAGE}\n`); return 0 }
   let targets = args.dirs.map((d) => ({ dir: path.resolve(d), name: path.basename(path.resolve(d)) }))
   if (args.installed || !targets.length) targets = targets.concat(listInstalledPluginDirs())

@@ -7,26 +7,13 @@ import { readPluginSources, readLoadedModuleGraph } from './standards-scan.mjs'
 import { printJson } from './lib/scanner.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 const USAGE = '用法: node scripts/codemod.mjs <插件目录> [--apply] [--json] [--rule <id>] | --rules'
 
-function parseArgs(argv) {
-  const out = { dir: null, apply: false, json: false, rules: false, focusRule: null, help: false }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--apply') out.apply = true
-    else if (a === '--json') out.json = true
-    else if (a === '--rules') out.rules = true
-    else if (a === '--rule') out.focusRule = argv[++i] || null
-    else if (a === '--help' || a === '-h') out.help = true
-    else if (a.startsWith('--')) { process.stderr.write(`未知参数「${a}」\n${USAGE}\n`); process.exit(2) }
-    else if (!out.dir) out.dir = a
-  }
-  return out
-}
-
 export function runCodemodCli(argv = process.argv.slice(2)) {
-  const args = parseArgs(argv)
+  const { flags, positional, help } = parseCliFlags(argv, { booleans: ['apply', 'json', 'rules'], values: ['rule'], usage: USAGE, exitCode: 2 })
+  const args = { dir: positional[0] || null, apply: Boolean(flags.apply), json: Boolean(flags.json), rules: Boolean(flags.rules), focusRule: flags.rule || null, help }
   if (args.help) { process.stderr.write(`${USAGE}\n`); return 0 }
   if (args.rules) {
     if (args.json) printJson(CODEMOD_RULES)

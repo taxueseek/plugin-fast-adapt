@@ -1,7 +1,9 @@
 // lib/guide-parser.mjs —— 解析官方 upgrade-guide 与 Release Note，抽取符号锚点。
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { compareVersions } from './scanner.mjs'
+import { cacheRoot } from './cache-root.mjs'
 
 export function parseGuideMarkdown(text) {
   const fm = {}
@@ -200,22 +202,80 @@ function resolveReleasesDir(guideRoot, explicitDir = null) {
   return null
 }
 
-export function loadGuides(guideRoot, version, { releasesDir = null } = {}) {
-  const versionDir = path.join(guideRoot, version)
-  if (fs.existsSync(versionDir)) {
-    const guides = []
-    for (const topic of fs.readdirSync(versionDir)) {
-      const guidePath = path.join(versionDir, topic, 'guide.md')
-      if (!fs.existsSync(guidePath)) continue
-      const raw = fs.readFileSync(guidePath, 'utf8')
-      const parsed = parseGuideMarkdown(raw)
-      const anchors = extractAnchors(parsed.change, parsed.migration)
-      if (!anchors.packages.length && !anchors.members.length && !anchors.codes.length) continue
-      const idx = raw.split('\n').findIndex((l) => /^#\s+/.test(l.replace(/\r$/, '')))
-      guides.push({ version, topic, guideFile: `${version}/${topic}/guide.md`, titleLine: idx >= 0 ? idx + 1 : null, ...parsed, anchors })
-    }
-    return guides
+const memGuideIndex = new Map()
+
+function guideRootStamp(guideRoot) {
+  let entries
+  try { entries = fs.readdirSync(guideRoot, { withFileTypes: true }) } catch { return null }
+  const parts = []
+  for (const e of entries) {
+    if (!e.isDirectory() || !/^v?\d+\.\d+\.\d+/.test(e.name)) continue
+    let st = 0
+    try { st = Math.trunc(fs.statSync(path.join(guideRoot, e.name)).mtimeMs) } catch {}
+    parts.push(`${e.name}:${st}`)
   }
+  parts.sort()
+  return parts.join('|')
+}
+
+function loadCompiledGuideIndex(guideRoot) {
+  if (!guideRoot || !fs.existsSync(guideRoot)) return null
+  const stamp = guideRootStamp(guideRoot)
+  if (!stamp) return null
+  const abs = path.resolve(guideRoot)
+  const mem = memGuideIndex.get(abs)
+  if (mem && mem.stamp === stamp) return mem.data
+
+  const key = crypto.createHash('sha1').update(`${abs}\0v1`).digest('hex').slice(0, 16)
+  const cacheFile = path.join(cacheRoot(), 'guide-index', `${key}.json`)
+  try {
+    if (fs.existsSync(cacheFile)) {
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))
+      if (cached?.stamp === stamp && cached.byVersion && Array.isArray(cached.versions)) {
+        memGuideIndex.set(abs, { stamp, data: cached })
+        return cached
+      }
+    }
+  } catch {}
+
+  const byVersion = {}
+  const versions = []
+  for (const e of fs.readdirSync(guideRoot, { withFileTypes: true })) {
+    if (!e.isDirectory() || !/^v?\d+\.\d+\.\d+/.test(e.name)) continue
+    const versionDir = path.join(guideRoot, e.name)
+    let hasGuide = false
+    const guides = []
+    try {
+      for (const topic of fs.readdirSync(versionDir)) {
+        const guidePath = path.join(versionDir, topic, 'guide.md')
+        if (!fs.existsSync(guidePath)) continue
+        hasGuide = true
+        const raw = fs.readFileSync(guidePath, 'utf8')
+        const parsed = parseGuideMarkdown(raw)
+        const anchors = extractAnchors(parsed.change, parsed.migration)
+        if (!anchors.packages.length && !anchors.members.length && !anchors.codes.length) continue
+        const idx = raw.split('\n').findIndex((l) => /^#\s+/.test(l.replace(/\r$/, '')))
+        guides.push({ version: e.name, topic, guideFile: `${e.name}/${topic}/guide.md`, titleLine: idx >= 0 ? idx + 1 : null, ...parsed, anchors })
+      }
+    } catch {}
+    if (hasGuide) {
+      versions.push(e.name)
+      byVersion[e.name] = guides
+    }
+  }
+  versions.sort((a, b) => compareVersions(a.replace(/^v/, ''), b.replace(/^v/, '')))
+  const data = { stamp, versions, byVersion }
+  memGuideIndex.set(abs, { stamp, data })
+  try {
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true })
+    fs.writeFileSync(cacheFile, JSON.stringify(data), 'utf8')
+  } catch {}
+  return data
+}
+
+export function loadGuides(guideRoot, version, { releasesDir = null } = {}) {
+  const compiled = loadCompiledGuideIndex(guideRoot)
+  if (compiled && Object.hasOwn(compiled.byVersion, version)) return compiled.byVersion[version]
   const relRoot = resolveReleasesDir(guideRoot, releasesDir)
   if (relRoot) {
     const relFile = path.join(relRoot, `${version.replace(/^v/, '')}.json`)
@@ -230,18 +290,8 @@ export function loadGuides(guideRoot, version, { releasesDir = null } = {}) {
 }
 
 export function listGuideVersions(guideRoot, { releasesDir = null } = {}) {
-  const versions = new Set()
-  if (fs.existsSync(guideRoot)) {
-    for (const e of fs.readdirSync(guideRoot, { withFileTypes: true })) {
-      if (!e.isDirectory() || !/^v?\d+\.\d+\.\d+/.test(e.name)) continue
-      try {
-        const dir = path.join(guideRoot, e.name)
-        if (fs.readdirSync(dir, { withFileTypes: true }).some((t) => t.isDirectory() && fs.existsSync(path.join(dir, t.name, 'guide.md')))) {
-          versions.add(e.name)
-        }
-      } catch {}
-    }
-  }
+  const compiled = loadCompiledGuideIndex(guideRoot)
+  const versions = new Set(compiled ? compiled.versions : [])
   const relRoot = resolveReleasesDir(guideRoot, releasesDir)
   if (relRoot && fs.existsSync(relRoot)) {
     try {

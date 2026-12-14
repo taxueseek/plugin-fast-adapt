@@ -7,26 +7,9 @@ import { findGlobalDsh } from './env-doctor.mjs'
 import { printJson } from './lib/scanner.mjs'
 import { readPackageJson } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
+import { parseCliFlags } from './lib/usage.mjs'
 
 const USAGE = '用法: node scripts/types-diff.mjs --from <旧> --to <新> [--json] [--synth] | --current [--save] | --fetch <版本> [--force]'
-
-function parseArgs(argv) {
-  const out = { from: null, to: null, fetch: null, current: false, save: false, json: false, synth: false, force: false, help: false }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--from') out.from = argv[++i]
-    else if (a === '--to') out.to = argv[++i]
-    else if (a === '--fetch') out.fetch = argv[++i]
-    else if (a === '--current') out.current = true
-    else if (a === '--save') out.save = true
-    else if (a === '--json') out.json = true
-    else if (a === '--synth') out.synth = true
-    else if (a === '--force') out.force = true
-    else if (a === '--help' || a === '-h') out.help = true
-    else if (a.startsWith('--')) { process.stderr.write(`未知参数「${a}」\n${USAGE}\n`); process.exit(2) }
-  }
-  return out
-}
 
 function resolveSig(spec) {
   const abs = path.resolve(spec)
@@ -40,7 +23,8 @@ function resolveSig(spec) {
 }
 
 export async function runTypesDiffCli(argv = process.argv.slice(2)) {
-  const args = parseArgs(argv)
+  const { flags, help } = parseCliFlags(argv, { booleans: ['current', 'save', 'json', 'synth', 'force'], values: ['from', 'to', 'fetch'], usage: USAGE, exitCode: 2 })
+  const args = { from: flags.from || null, to: flags.to || null, fetch: flags.fetch || null, current: Boolean(flags.current), save: Boolean(flags.save), json: Boolean(flags.json), synth: Boolean(flags.synth), force: Boolean(flags.force), help }
   if (args.help) { process.stderr.write(`${USAGE}\n`); return 0 }
   if (args.fetch) {
     try {
