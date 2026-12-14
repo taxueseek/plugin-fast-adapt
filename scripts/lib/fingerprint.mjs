@@ -7,7 +7,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.trash', 'coverage', 'tmp', '.pfa-backup', 'dist'])
+const SKIP_DIRS = new Set(['node_modules', '.git', '.trash', 'coverage', 'tmp', '.pfa-backup'])
 const MAX_FILES = 4000
 
 /**

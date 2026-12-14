@@ -400,6 +400,30 @@ export function probeCuaReadiness({ globalDsh = null, desktopApp = null, profile
   }
 }
 
+export function deriveTargetEnvironment(baseEnv, targetDir, { skipTsconfig = false, skipActivation = false } = {}) {
+  const hasTarget = typeof targetDir === 'string' && targetDir.trim().length > 0
+  const pluginPkg = hasTarget ? readPackageJson(targetDir) : null
+  const peerWindows = Object.entries(pluginPkg?.peerDependencies || {}).filter(([n]) => isDshPackage(n)).map(([name, range]) => ({ package: name, range, floor: peerFloor(range) }))
+  const activation = (skipActivation || !hasTarget)
+    ? { checked: false, verdict: 'N/A', client: { declared: false, findings: [], perProfile: [], verdict: 'OK' }, clientRisks: [] }
+    : diagnoseActivation(targetDir, baseEnv.installedPlugins || [])
+  if (!skipActivation && hasTarget) {
+    const ch = diagnoseClientHalf({ pluginDir: targetDir, hostRoots: candidateGlobalRoots(), profiles: (baseEnv.profiles || []).map((name) => ({ name, dir: path.join(dshDir(), 'profiles', name) })) })
+    if (ch.checked && activation.checked) {
+      const ord = { OK: 0, WARN: 1, ERROR: 2 }
+      if (ord[ch.verdict] > ord[activation.verdict]) activation.verdict = ch.verdict
+      activation.client = { declared: ch.declared, platform: ch.platform, bundleReady: ch.bundleReady, findings: ch.findings ?? [], perProfile: ch.perProfile ?? [], verdict: ch.verdict }
+      activation.clientRisks = ch.findings?.filter((f) => f.severity !== 'info') ?? []
+    }
+  }
+  return {
+    ...baseEnv,
+    falseGreen: (skipTsconfig || !hasTarget) ? { checked: false, tsconfigs: [], findings: [], count: 0 } : checkTsconfigFalseGreen(targetDir),
+    activation,
+    target: hasTarget ? { dir: path.resolve(targetDir), package: pluginPkg?.name || null, version: pluginPkg?.version || null, peerWindows } : null,
+  }
+}
+
 export function probeEnvironment(targetDir = process.cwd(), { skipTsconfig = false, skipActivation = false, skipProcesses = false } = {}) {
   const globalDsh = findGlobalDsh()
   const cliVersion = globalDsh?.source === 'node_modules' ? resolveDshCliVersion({ timeout: 1500 }) : null
@@ -477,7 +501,7 @@ if (isMainEntry(import.meta.url)) {
   const brief = Boolean(flags.brief)
   printJson(brief ? summarizeEnvironment(report) : report)
   if (brief) {
-    process.stderr.write(`\n全局 DSH: ${report.globalDsh?.version || '未检测到'} | Node: ${report.nodeRuntime?.verdict || 'unknown'} | 覆盖层: ${report.overlayFindings.length} | 幽灵宿主: ${report.ghostHost.verdict}\n`)
+    process.stderr.write(`\n全局 DSH: ${report.globalDsh?.version || '未检测到'} | Node: ${report.nodeRuntime?.verdict || 'unknown'} | CUA: ${report.cua?.verdict || 'unknown'} | 覆盖层: ${report.overlayFindings.length} | 幽灵宿主: ${report.ghostHost.verdict}\n`)
   } else {
     const farm = report.sharedFarmFindings
     const nodeLine = report.nodeRuntime
@@ -491,6 +515,7 @@ if (isMainEntry(import.meta.url)) {
       (report.desktopApp
         ? `桌面 APP 捆绑宿主: ${report.desktopApp.hostVersion || '读取失败'}${report.desktopApp.mismatch ? `（⚠ ${report.desktopApp.mismatch}）` : ''}\n`
         : '') +
+      `CUA 就绪度: ${report.cua?.verdict || 'unknown'}\n` +
       `profiles: ${report.profiles.join(', ') || '无'}\n` +
       `覆盖层问题: ${report.overlayFindings.length} 处` +
       (farm && farm.brokenCount ? `｜共享农场悬空软链: ${farm.brokenCount} 处（指向宿主 ${farm.hostBackedBroken}）` : '') + '\n' +

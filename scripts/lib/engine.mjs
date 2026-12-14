@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { computeWindow, compareVersions, criticalHighCounts, resolveEntryFile, pickExistingEntry } from './scanner.mjs'
-import { probeEnvironment } from '../env-doctor.mjs'
+import { probeEnvironment, deriveTargetEnvironment } from '../env-doctor.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { runGuideSync, syncGuides, syncBranchSnapshot } from '../guide-sync.mjs'
 import { scanPluginFromGuideRoot } from '../code-scan.mjs'
@@ -226,7 +226,7 @@ export async function analyzePlugin(pluginDir, options = {}) {
   const startedAt = Date.now(), stages = {}
   const pluginDirAbs = path.resolve(pluginDir)
   const pluginPkg = readPackageJsonStrict(pluginDirAbs)
-  const env = envOverride || probeEnvironment(pluginDirAbs)
+  const env = envOverride || (shared.baseEnv ? deriveTargetEnvironment(shared.baseEnv, pluginDirAbs, { skipTsconfig: Boolean(shared.skipTsconfig) }) : probeEnvironment(pluginDirAbs))
   stages.env = {
     status: STAGE_STATUS.OK, globalDsh: env.globalDsh, desktopApp: env.desktopApp, profiles: env.profiles,
     overlayFindings: env.overlayFindings?.length ?? 0, sharedFarmBroken: env.sharedFarmFindings?.brokenCount ?? 0,

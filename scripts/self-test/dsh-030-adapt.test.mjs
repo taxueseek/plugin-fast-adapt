@@ -14,6 +14,7 @@ import { correlateRuns } from '../run-log.mjs'
 import { inspectPluginItem } from '../fleet-sweep.mjs'
 import { execFileSync } from 'node:child_process'
 import { parsePatchEntries, probeCuaReadiness, probeEnvironment, scanOverlay } from '../env-doctor.mjs'
+import { dirFingerprint } from '../lib/fingerprint.mjs'
 import { extractAnchors, listGuideVersions, loadGuides, parseGuideMarkdown } from '../lib/guide-parser.mjs'
 import { createPluginSnapshot } from '../lib/plugin-snapshot.mjs'
 import { scanPlugin } from '../code-scan.mjs'
@@ -422,6 +423,38 @@ test('lib/index.js：dsh_fast_adapt_batch 单回合批量审查多个插件并�
   assert.strictEqual(r1.cuaVerify, undefined, '非客户端插件不应生成 CUA 验收单')
   assert.ok(r2.cuaVerify && r2.cuaVerify.mcp === 'dsh --profile cua-mcp', '客户端插件应生成 CUA 验收单')
   assert.strictEqual(r2.fix.moves, 1, 'fix=true 应检出 peer-deps 迁移')
+})
+
+test('fingerprint：构建或修改 dist/ 产物必须触发指纹失效（防 UNBUILT/dist-only 缓存假绿）', () => {
+  const dir = mkTmp('fp-dist')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'fp-dist-demo', version: '1.0.0', main: './dist/index.js' }))
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'src', 'index.ts'), 'export function apply() {}\n')
+  const before = dirFingerprint(dir)
+  fs.mkdirSync(path.join(dir, 'dist'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'dist', 'index.js'), 'export function apply() {}\n')
+  const after = dirFingerprint(dir)
+  assert.notStrictEqual(after, before, '新增 dist/index.js 必须改变目录指纹')
+})
+
+test('lib/index.js：dsh_fast_adapt_batch 单个坏目录不拖垮整批且输出满足 schema', async () => {
+  const registeredTools = []
+  apply({ provide() {}, tools: { register: (t) => { registeredTools.push(t); return () => {} } }, get() { return null }, on() { return () => {} } }, {})
+  const batchTool = registeredTools.find((t) => t.name === 'dsh_fast_adapt_batch')
+
+  const okDir = mkTmp('batch-partial-ok')
+  fs.writeFileSync(path.join(okDir, 'package.json'), JSON.stringify({ name: 'batch-partial-ok', version: '0.1.0', type: 'module', main: './index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' } }))
+  fs.writeFileSync(path.join(okDir, 'index.js'), 'export const name = "batch-partial-ok"\nexport function apply() {}\n')
+  const missingDir = path.join(okDir, 'nonexistent-plugin')
+
+  const out = await batchTool.execute({ pluginDirs: [okDir, missingDir] })
+  assertMatchesToolOutputSchema(batchTool.output.schema, out, 'batch(partial-error)')
+  assert.strictEqual(out.total, 2)
+  assert.strictEqual(out.passed, 1)
+  assert.strictEqual(out.failed, 1)
+  const bad = out.results.find((r) => r.dir === path.resolve(missingDir))
+  assert.strictEqual(bad.ok, false)
+  assert.strictEqual(typeof bad.error, 'string')
 })
 
 test('guide-parser：预编译指南索引缓存命中且目录变更自动失效', () => {

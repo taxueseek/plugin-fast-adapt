@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { printJson } from './lib/scanner.mjs'
 import { runPluginCheck } from './lib/engine.mjs'
+import { probeEnvironment } from './env-doctor.mjs'
 import { readPackageJson } from './lib/package-json.mjs'
 import { parseCliFlags } from './lib/usage.mjs'
 
@@ -46,7 +47,7 @@ if (targetDirs.length === 1) {
   process.exit(res.exitFail ? 2 : 0)
 } else {
   const batchStarted = Date.now()
-  const shared = { guideCache: new Map(), curSig: null }
+  const shared = { baseEnv: probeEnvironment(null, { skipTsconfig: true, skipActivation: true }), guideCache: new Map(), curSig: null }
   const batchRes = await Promise.all(targetDirs.map((dir) => runPluginCheck(dir, { ...baseOptions(shared), batch: true })))
   const results = batchRes.map((r) => r.output)
   const failed = batchRes.filter((r) => r.exitFail).length
