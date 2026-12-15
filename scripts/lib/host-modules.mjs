@@ -40,7 +40,25 @@ function copyTree(src, dest, skip = new Set(['node_modules'])) {
 }
 
 const CHECKS = {
-  tool: (m) => [['导出 name', typeof m.name === 'string' && m.name.length > 0], ['声明 inject: tools', Array.isArray(m.inject) && m.inject.includes('tools')], ['apply 是函数', typeof m.apply === 'function']],
+  tool: (m) => {
+    const out = [['导出 name', typeof m.name === 'string' && m.name.length > 0], ['声明 inject: tools', Array.isArray(m.inject) && m.inject.includes('tools')], ['apply 是函数', typeof m.apply === 'function']]
+    if (typeof m.apply !== 'function') return out
+    const reg = []
+    try {
+      m.apply({ tools: { register: (def) => { reg.push(def); return () => {} } } })
+      out.push(['apply 注册了工具', reg.length > 0])
+      if (reg.length) {
+        const t = reg[0]
+        const hasRender = typeof t.output?.render === 'function'
+        out.push(['声明了 output.render', hasRender])
+        if (hasRender) {
+          const blocks = t.output.render({}, { text: 'ok' })
+          out.push(['output.render(args, value) 返回 ContentBlock[]', Array.isArray(blocks) && blocks.every((b) => b && typeof b === 'object' && typeof b.type === 'string')])
+        }
+      }
+    } catch (err) { out.push([`apply 执行失败：${err.message}`, false]) }
+    return out
+  },
   hook: (m) => [['导出 name', typeof m.name === 'string' && m.name.length > 0], ['apply 是函数', typeof m.apply === 'function']],
   service: (m, { Service }) => {
     const out = [['默认导出是类', typeof m.default === 'function']]

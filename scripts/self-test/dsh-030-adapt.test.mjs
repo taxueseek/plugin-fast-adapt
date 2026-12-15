@@ -19,7 +19,9 @@ import { extractAnchors, listGuideVersions, loadGuides, parseGuideMarkdown } fro
 import { createPluginSnapshot } from '../lib/plugin-snapshot.mjs'
 import { scanPlugin } from '../code-scan.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
-import { runQuickSmoke, validateToolOutputSchemaDef } from '../quick-smoke.mjs'
+import { runQuickSmoke, validateToolOutputSchemaDef, validateToolRegistrationDef } from '../quick-smoke.mjs'
+import { scaffoldPlugin } from '../scaffold.mjs'
+import { pathToFileURL } from 'node:url'
 import { apply } from '../../lib/index.js'
 import { RETIRED_PACKAGES, RISKY_IMPORTS } from '../lib/upstream-packages.mjs'
 import { writeRunLog, RUN_KIND } from '../lib/runlog.mjs'
@@ -487,5 +489,128 @@ test('run.mjs：客户端插件自动附带 CUA 验收单，默认产出 fixPlan
   assert.strictEqual(out.fixPlan.mode, 'dry-run')
   assert.strictEqual(out.fix, undefined, '未传 --fix 时只给 fixPlan，不生成 fix 动作结果')
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).dependencies['@deepseek-ai/dsh'], 'dry-run 不得修改 package.json')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+function assertValidContentBlocks(rendered, label) {
+  assert.ok(Array.isArray(rendered), `${label}: output.render 必须返回 ContentBlock[] 数组，实得 ${typeof rendered}`)
+  assert.ok(rendered.length > 0, `${label}: output.render 返回数组不能为空`)
+  assert.strictEqual(typeof rendered.some, 'function', `${label}: 返回值必须支持 Array.prototype.some`)
+  for (const [i, block] of rendered.entries()) {
+    assert.ok(block && typeof block === 'object' && !Array.isArray(block), `${label}[${i}]: ContentBlock 必须是对象`)
+    assert.strictEqual(block.type, 'text', `${label}[${i}].type 应为 text`)
+    assert.strictEqual(typeof block.text, 'string', `${label}[${i}].text 必须是字符串`)
+    assert.ok(!block.text.includes('undefined'), `${label}[${i}].text 不应包含 undefined: ${block.text}`)
+  }
+  return rendered.map((b) => b.text).join('\n')
+}
+
+test('lib/index.js：四个原生工具 output.render 遵循 DSH 0.3 (args, value) => ContentBlock[] 契约（Issue #1 追评回归）', () => {
+  const registeredTools = []
+  apply({ provide() {}, tools: { register: (t) => { registeredTools.push(t); return () => {} } }, get() { return null }, on() { return () => {} } }, {})
+  const byName = Object.fromEntries(registeredTools.map((t) => [t.name, t]))
+
+  const auditText = assertValidContentBlocks(
+    byName.dsh_fast_adapt_audit.output.render(
+      { pluginDir: '/wrong/args', plugin: 'WRONG_FROM_ARGS' },
+      { plugin: 'demo-plugin', overallScore: 92, scores: {}, priorityCounts: { P0: 1, P1: 2 }, blockers: [] },
+    ),
+    'dsh_fast_adapt_audit',
+  )
+  assert.ok(auditText.includes('demo-plugin') && auditText.includes('92/100') && auditText.includes('P0阻断: 1'), `audit 渲染错位: ${auditText}`)
+  assert.ok(!auditText.includes('WRONG_FROM_ARGS'), `audit 不应读取 args 字段: ${auditText}`)
+
+  const doctorText = assertValidContentBlocks(
+    byName.dsh_fast_adapt_doctor.output.render(
+      { pluginDir: '/wrong/args', hostVersion: 'WRONG_ARGS' },
+      { hostVersion: '0.3.0-rc.2', nodeRuntime: 'ok', desktopHostVersion: '0.3.0-rc.2', cuaReadiness: 'ready', overlayFindings: 0, ghostHostVerdict: 'clean', activation: 'READY', prBaseline: 'clean' },
+    ),
+    'dsh_fast_adapt_doctor',
+  )
+  assert.ok(doctorText.includes('0.3.0-rc.2') && doctorText.includes('READY') && doctorText.includes('PR基线: clean'), `doctor 渲染错位: ${doctorText}`)
+
+  const smokeOkText = assertValidContentBlocks(
+    byName.dsh_fast_adapt_smoke.output.render(
+      { pluginDir: '/wrong/args', success: false, error: 'WRONG_ARGS' },
+      { success: true, entry: 'dist/index.js', registeredToolsCount: 3, undeclaredInjectAccess: [] },
+    ),
+    'dsh_fast_adapt_smoke(ok)',
+  )
+  assert.ok(smokeOkText.includes('通过') && smokeOkText.includes('dist/index.js') && smokeOkText.includes('3 个'), `smoke(ok) 渲染错位: ${smokeOkText}`)
+
+  const smokeFailText = assertValidContentBlocks(
+    byName.dsh_fast_adapt_smoke.output.render(
+      { pluginDir: '/wrong/args', success: true },
+      { success: false, registeredToolsCount: 0, undeclaredInjectAccess: [], error: 'entry missing' },
+    ),
+    'dsh_fast_adapt_smoke(fail)',
+  )
+  assert.ok(smokeFailText.includes('失败') && smokeFailText.includes('entry missing'), `smoke(fail) 渲染错位: ${smokeFailText}`)
+
+  const batchText = assertValidContentBlocks(
+    byName.dsh_fast_adapt_batch.output.render(
+      { pluginDirs: ['/a'], total: 999 },
+      { hostVersion: '0.3.0-rc.2', cuaReadiness: 'ready', total: 2, passed: 1, failed: 1, results: [] },
+    ),
+    'dsh_fast_adapt_batch',
+  )
+  assert.ok(batchText.includes('0.3.0-rc.2') && batchText.includes('共 2 个') && batchText.includes('通过 1') && batchText.includes('阻断 1'), `batch 渲染错位: ${batchText}`)
+})
+
+test('scaffold.mjs：tool 形态脚手架生成的 output.render 遵循 DSH 0.3 (args, value) => ContentBlock[] 契约', async () => {
+  const outDir = path.join(mkTmp('scaffold-tool-render'), 'dsh-echo')
+  const res = await scaffoldPlugin({ coordinate: 'acme/echo', form: 'tool', outDir, harnessVersion: '0.3.0-rc.2', autoSmoke: true })
+  assert.strictEqual(res.smoke.success, true, `脚手架冒烟应通过: ${res.smoke.error}`)
+
+  const mod = await import(`${pathToFileURL(path.join(outDir, 'lib', 'index.js')).href}?t=${Date.now()}`)
+  const registered = []
+  mod.apply({ tools: { register: (t) => { registered.push(t); return () => {} } } })
+  assert.strictEqual(registered.length, 1)
+  const tool = registered[0]
+  const rendered = tool.output.render({ text: 'WRONG_FROM_ARGS' }, { text: 'HELLO_VALUE' })
+  assert.deepStrictEqual(rendered, [{ type: 'text', text: 'HELLO_VALUE' }])
+  fs.rmSync(path.dirname(outDir), { recursive: true, force: true })
+})
+
+test('quick-smoke：静态拦截旧单参 output.render、缺失 render、保留名 run_code 与非法 timeoutMs', async () => {
+  const oneArgIssues = validateToolRegistrationDef({
+    name: 'legacy_render_tool',
+    output: { schema: { type: 'object', properties: { text: { type: 'string' } } }, render: (r) => r.text },
+  })
+  assert.ok(oneArgIssues.some((m) => m.includes('output.render')), `应拦截单参旧签名 render: ${JSON.stringify(oneArgIssues)}`)
+
+  const missingRenderIssues = validateToolRegistrationDef({
+    name: 'no_render_tool',
+    output: { schema: { type: 'object', properties: {} } },
+  })
+  assert.ok(missingRenderIssues.some((m) => m.includes('output.render')), `应拦截缺失 render: ${JSON.stringify(missingRenderIssues)}`)
+
+  const reservedIssues = validateToolRegistrationDef({ name: 'run_code', timeoutMs: -1 })
+  assert.ok(reservedIssues.some((m) => m.includes('run_code')), `应拦截保留名 run_code: ${JSON.stringify(reservedIssues)}`)
+  assert.ok(reservedIssues.some((m) => m.includes('timeoutMs')), `应拦截非法 timeoutMs: ${JSON.stringify(reservedIssues)}`)
+
+  const validIssues = validateToolRegistrationDef({
+    name: 'good_tool',
+    timeoutMs: 5000,
+    output: { schema: { type: 'object', properties: { text: { type: 'string' } } }, render: (_args, r = {}) => [{ type: 'text', text: String(r.text || '') }] },
+  })
+  assert.deepStrictEqual(validIssues, [], `合法双参 render 不应误报: ${JSON.stringify(validIssues)}`)
+
+  const dir = mkTmp('legacy-render-smoke')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'legacy-render-demo', version: '0.1.0', type: 'module', main: './index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), `
+export const inject = ['tools']
+export function apply(ctx) {
+  ctx.tools.register({
+    name: 'legacy_tool',
+    output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } } }, render: (r) => String(r.ok) },
+    execute: async () => ({ ok: true }),
+  })
+}
+`)
+  const smoke = await runQuickSmoke(dir)
+  assert.strictEqual(smoke.success, false)
+  assert.strictEqual(smoke.stage, 'tool_schema')
+  assert.match(smoke.error, /legacy_tool\.output\.render/)
   fs.rmSync(dir, { recursive: true, force: true })
 })

@@ -37,6 +37,86 @@ export function validateToolOutputSchemaDef(schema, label = 'output.schema') {
   return issues
 }
 
+function countDeclaredParams(fn) {
+  const src = Function.prototype.toString.call(fn).trim()
+  if (/^(?:async\s+)?[A-Za-z_$][\w$]*\s*=>/.test(src)) return { count: 1, hasRest: false }
+  const open = src.indexOf('(')
+  if (open === -1) return { count: fn.length, hasRest: false }
+  let depth = 0, quote = null, esc = false, close = -1
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) {
+      if (esc) { esc = false; continue }
+      if (ch === '\\') { esc = true; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue }
+    if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      depth--
+      if (depth === 0 && ch === ')') { close = i; break }
+    }
+  }
+  if (close === -1) return { count: fn.length, hasRest: false }
+  const inner = src.slice(open + 1, close).trim()
+  if (!inner) return { count: 0, hasRest: false }
+  const parts = []
+  let start = 0
+  depth = 0; quote = null; esc = false
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]
+    if (quote) {
+      if (esc) { esc = false; continue }
+      if (ch === '\\') { esc = true; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue }
+    if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if (ch === ')' || ch === ']' || ch === '}') depth--
+    else if (ch === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  const tail = inner.slice(start).trim()
+  if (tail) parts.push(tail)
+  return { count: parts.length, hasRest: parts.some((p) => p.startsWith('...')) }
+}
+
+export function validateToolRegistrationDef(def) {
+  const issues = []
+  const name = def?.name || '<unnamed>'
+  if (def?.name === 'run_code') {
+    issues.push('tool name "run_code" 为 DSH PTC 保留名，不得注册或遮蔽')
+  }
+  if (def?.timeoutMs !== undefined && (typeof def.timeoutMs !== 'number' || !Number.isFinite(def.timeoutMs) || def.timeoutMs <= 0)) {
+    issues.push(`${name}.timeoutMs 必须是正有限数`)
+  }
+  if (def?.output !== undefined) {
+    if (!def.output || typeof def.output !== 'object' || Array.isArray(def.output)) {
+      issues.push(`${name}.output 必须是包含 { schema, render, presentationMeta? } 的对象`)
+      return issues
+    }
+    if (def.output.schema !== undefined) {
+      issues.push(...validateToolOutputSchemaDef(def.output.schema, `${name}.output.schema`))
+    }
+    if (typeof def.output.render !== 'function') {
+      issues.push(`${name}.output.render 必须是函数，DSH 0.3 签名为 (args, value) => ContentBlock[]`)
+    } else {
+      const { count, hasRest } = countDeclaredParams(def.output.render)
+      if (!hasRest && count === 1) {
+        issues.push(`${name}.output.render 仅声明 1 个参数（旧签名 (r) => string）；DSH 0.3 签名为 (args, value) => ContentBlock[]，首参实为 args 而非 value`)
+      }
+    }
+    if (def.output.presentationMeta !== undefined && typeof def.output.presentationMeta !== 'function') {
+      issues.push(`${name}.output.presentationMeta 若声明则必须是函数`)
+    }
+  }
+  return issues
+}
+
 class MockContext {
   constructor() {
     this.services = new Map(); this.tools = new Map(); this.events = new Map()
@@ -51,9 +131,7 @@ class MockContext {
       register: (d) => {
         if (d?.name) {
           regTools.set(d.name, d)
-          if (d.output?.schema !== undefined) {
-            for (const msg of validateToolOutputSchemaDef(d.output.schema, `${d.name}.output.schema`)) schemaViolations.push(msg)
-          }
+          for (const msg of validateToolRegistrationDef(d)) schemaViolations.push(msg)
         }
         return () => { if (d?.name) regTools.delete(d.name) }
       },
@@ -167,7 +245,7 @@ export async function runQuickSmoke(pluginRoot) {
 
     if (ctx.schemaViolations.length) {
       return {
-        success: false, stage: 'tool_schema', error: `工具 output.schema 不符合 DSH 严格校验契约: ${ctx.schemaViolations.join('; ')}`,
+        success: false, stage: 'tool_schema', error: `工具注册契约不符合 DSH 0.3 校验规则: ${ctx.schemaViolations.join('; ')}`,
         pkgName: pkg.name, version: pkg.version, entry: entryFile, undeclaredInjectAccess: [],
       }
     }
