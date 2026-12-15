@@ -66,7 +66,7 @@ export function summaryOf(record) {
 export function projectSmokeReport(smokeResult, stageSmoke) {
   if (smokeResult) {
     return smokeResult.success
-      ? { success: true, durationMs: smokeResult.durationMs, registeredToolsCount: smokeResult.registeredToolsCount, mockFallbacks: smokeResult.mockFallbacks }
+      ? { success: true, durationMs: smokeResult.durationMs, importMs: smokeResult.importMs ?? null, applyMs: smokeResult.applyMs ?? null, registeredToolsCount: smokeResult.registeredToolsCount, mockFallbacks: smokeResult.mockFallbacks }
       : { status: SMOKE_STATUS.ERROR, success: false, stage: smokeResult.stage || 'runtime_execution', error: smokeResult.error, undeclaredInjectAccess: smokeResult.undeclaredInjectAccess, skipped: false }
   }
   if (stageSmoke?.status === SMOKE_STATUS.ERROR) {

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { test } from './harness.mjs'
+import './perf-boot.test.mjs'
 import {
   REQUIRED_PACK,
   checkVersionSync,

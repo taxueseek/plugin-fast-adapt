@@ -11,7 +11,7 @@ import { probeEnvironment, deriveTargetEnvironment } from '../env-doctor.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { runGuideSync, syncGuides, syncBranchSnapshot } from '../guide-sync.mjs'
 import { scanPluginFromGuideRoot } from '../code-scan.mjs'
-import { runQuickSmoke } from '../quick-smoke.mjs'
+import { runQuickSmoke, SLOW_IMPORT_MS, SLOW_APPLY_MS } from '../quick-smoke.mjs'
 import { findGlobalDsh } from './host-discovery.mjs'
 import { probeDesktopApp } from './desktop-app.mjs'
 import { checkPrBaselineAsync } from './pr-gate.mjs'
@@ -327,6 +327,27 @@ export async function analyzePlugin(pluginDir, options = {}) {
     try {
       smokeResult = await runQuickSmoke(pluginDirAbs)
       stages.smoke = { status: smokeResult.success ? STAGE_STATUS.OK : STAGE_STATUS.ERROR, durationMs: Date.now() - s, output: smokeResult, ...(smokeResult.success ? {} : { stage: smokeResult.stage, error: smokeResult.error }) }
+      if (smokeResult.success && auditReport) {
+        const slowReasons = []
+        if (typeof smokeResult.importMs === 'number' && smokeResult.importMs > SLOW_IMPORT_MS) slowReasons.push(`import ${smokeResult.importMs}ms > ${SLOW_IMPORT_MS}ms`)
+        if (typeof smokeResult.applyMs === 'number' && smokeResult.applyMs > SLOW_APPLY_MS) slowReasons.push(`apply ${smokeResult.applyMs}ms > ${SLOW_APPLY_MS}ms`)
+        if (slowReasons.length) {
+          auditReport.findings.push({
+            dimension: 'performance', severity: 'MEDIUM', priority: 'P1', rule: 'smoke-slow-boot',
+            file: smokeResult.entry || 'package.json',
+            title: `冷启动冒烟耗时偏高 (${slowReasons.join(', ')})`,
+            detail: '插件模块导入或 apply() 初始化偏慢会直接拖慢宿主启动；建议延迟加载重型依赖、移除启动期同步 I/O。',
+          })
+          auditReport.scores.performance = Math.max(60, (auditReport.scores.performance ?? 100) - 10)
+          auditReport.overallScore = Math.round((auditReport.scores.performance + auditReport.scores.resilience + auditReport.scores.contextBudget + auditReport.scores.lifecycle + auditReport.scores.standards) / 5)
+          if (auditReport.priorityCounts) auditReport.priorityCounts.P1 = (auditReport.priorityCounts.P1 || 0) + 1
+          if (stages.audit?.status === STAGE_STATUS.OK) {
+            stages.audit.scores = auditReport.scores
+            stages.audit.overallScore = auditReport.overallScore
+            stages.audit.findings = auditReport.findings.length
+          }
+        }
+      }
     } catch (err) {
       stages.smoke = { status: STAGE_STATUS.ERROR, durationMs: Date.now() - s, error: String(err?.message || err).slice(0, 1000) }
     }
@@ -361,7 +382,7 @@ export function compactRunOutput({ pluginPkg, hostVersion, windowLocal, windowTa
   return {
     success: !exitFail, plugin: `${pluginPkg.name}@${pluginPkg.version}`, host: hostVersion ?? '未知', window: `${windowLocal} → ${windowTarget}`,
     overallScore: auditReport?.overallScore ?? null, priorityCounts: auditReport?.priorityCounts ?? { P0: 0, P1: 0, P2: 0, P3: 0 },
-    smoke: smokeReport?.success != null ? { success: smokeReport.success, stage: smokeReport.stage, durationMs: smokeReport.durationMs } : { skipped: true },
+    smoke: smokeReport?.success != null ? { success: smokeReport.success, stage: smokeReport.stage, durationMs: smokeReport.durationMs, ...(smokeReport.importMs != null ? { importMs: smokeReport.importMs, applyMs: smokeReport.applyMs } : {}) } : { skipped: true },
     typecheck: typecheck?.status ?? TYPECHECK_STATUS.SKIPPED, realSmoke: realSmoke ? { status: realSmoke.status } : undefined,
     ...(fixReport ? { fix: fixReport } : {}),
     ...(cuaVerifyPlan ? { cuaVerifyPlan } : {}),

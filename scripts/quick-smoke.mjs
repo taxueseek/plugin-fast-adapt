@@ -3,7 +3,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { pathToFileURL } from 'node:url'
+
+export const SLOW_IMPORT_MS = 150
+export const SLOW_APPLY_MS = 50
 import { removeDirSafely } from './lib/proc-env.mjs'
 import { printJson, resolveEntryFile, pickExistingEntry } from './lib/scanner.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
@@ -120,10 +124,11 @@ export async function runQuickSmoke(pluginRoot) {
   if (!fs.existsSync(entryPath)) return { success: false, stage: 'entry_resolution', error: `入口文件不存在: ${entryFile}。请先构建 (pnpm run build)` }
 
   const ctx = new MockContext(), startTime = Date.now()
-  let tmpDir = null
+  let tmpDir = null, importMs = 0, applyMs = 0
   try {
     const makeUrl = (p) => `${pathToFileURL(p).href}?t=${Date.now()}-${Math.random().toString(36).slice(2)}`
     let mod
+    const importStart = performance.now()
     try { mod = await import(makeUrl(entryPath)) }
     catch (err) {
       const hostNm = findGlobalDsh(root)?.location ? path.join(findGlobalDsh(root).location, 'node_modules') : null
@@ -134,6 +139,7 @@ export async function runQuickSmoke(pluginRoot) {
         mod = await import(makeUrl(path.join(tmpDir, entryFile)))
       } else throw err
     }
+    importMs = Math.round((performance.now() - importStart) * 10) / 10
     const target = mod.default || mod
     if (target.inject) ctx.injectedList = Array.isArray(target.inject) ? target.inject : Object.keys(target.inject)
 
@@ -152,10 +158,12 @@ export async function runQuickSmoke(pluginRoot) {
 
     const isClassEntry = typeof target === 'function' && /^class\b/.test(Function.prototype.toString.call(target))
     const moduleApply = target && typeof target === 'object' && typeof target.apply === 'function' ? target.apply : null
+    const applyStart = performance.now()
     if (isClassEntry) new target(ctx)
     else if (moduleApply) await moduleApply.call(target, ctx, resolvedConfig)
     else if (typeof target === 'function') await target(ctx, resolvedConfig)
     else return { success: false, stage: 'activation', error: `入口模块既未导出 apply 函数，也非函数式插件。导出类型: ${typeof target}`, pkgName: pkg.name, version: pkg.version, entry: entryFile }
+    applyMs = Math.round((performance.now() - applyStart) * 10) / 10
 
     if (ctx.schemaViolations.length) {
       return {
@@ -166,7 +174,7 @@ export async function runQuickSmoke(pluginRoot) {
     const registered = ctx.services.get('tools')?.list() || []
     const registeredServices = [...ctx.services.keys()].filter((k) => !['logger', 'tools', 'command', 'commands', 'reflect'].includes(k))
     return {
-      success: true, durationMs: Date.now() - startTime, pkgName: pkg.name, version: pkg.version, entry: entryFile,
+      success: true, durationMs: Date.now() - startTime, importMs, applyMs, pkgName: pkg.name, version: pkg.version, entry: entryFile,
       injectedServices: ctx.injectedList, registeredToolsCount: registered.length,
       registeredTools: registered.map((t) => t.name).filter(Boolean), registeredServices,
       mockFallbacks: [...ctx.fallbackProps].sort(), undeclaredInjectAccess: [],
@@ -189,7 +197,7 @@ if (isMainEntry(import.meta.url)) {
   if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
   runQuickSmoke(positional[0] || process.cwd()).then((r) => {
     printJson(r)
-    process.stderr.write(r.success ? `\n[冒烟通过] ${r.pkgName}@${r.version} 耗时 ${r.durationMs}ms (工具 ${r.registeredToolsCount})\n` : `\n[冒烟失败] 阶段: ${r.stage}\n  ${r.error}\n`)
+    process.stderr.write(r.success ? `\n[冒烟通过] ${r.pkgName}@${r.version} 耗时 ${r.durationMs}ms (import ${r.importMs}ms / apply ${r.applyMs}ms, 工具 ${r.registeredToolsCount})\n` : `\n[冒烟失败] 阶段: ${r.stage}\n  ${r.error}\n`)
     process.exit(r.success ? 0 : 1)
   }).catch((err) => { process.stderr.write(`执行异常: ${err.message}\n`); process.exit(1) })
 }

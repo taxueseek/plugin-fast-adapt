@@ -17,6 +17,13 @@ import { RISKY_IMPORTS } from './lib/upstream-packages.mjs'
 import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
 
 const CLIENT_PLATFORM_MODULES = new Set(['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives'])
+const HEAVY_CLIENT_UI_INJECTS = new Set([
+  '@deepseek-ai/dsh-client-ui-conversation',
+  '@deepseek-ai/dsh-client-ui-settings',
+  '@deepseek-ai/dsh-client-ui-plugin-manager',
+  '@deepseek-ai/dsh-client-ui-model-selection',
+])
+const RPC_CLIENT_INJECTS = new Set(['configForms', 'remote', 'remote.credentials', 'remote.pluginManager'])
 const SYNC_IO_CALLS = new Set(['readFileSync', 'writeFileSync', 'appendFileSync', 'execFileSync', 'execSync'])
 const UNMANAGED_LISTENER_CHAINS = new Set(['process.on', 'process.addListener', 'window.addEventListener', 'document.addEventListener', 'globalThis.addEventListener', 'fs.watch', 'chokidar.watch'])
 const EXEMPT_ON_RECEIVERS = new Set(['ctx', 'context', 'req', 'res', 'request', 'response'])
@@ -186,6 +193,10 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   const scriptRoles = collectPackageScriptRoles(pkg)
   const clientExternals = new Set([...CLIENT_PLATFORM_MODULES, ...(caps?.clientStaticModules ?? []), ...(Array.isArray(pkg.dsh?.client?.external) ? pkg.dsh.client.external : []), ...(Array.isArray(pkg.dsh?.client?.inject) ? pkg.dsh.client.inject : [])])
   const sourceFiles = []
+  const clientBootInfo = { hasSidebar: false, entries: [] }
+  const clientExportTarget = typeof pkg.exports?.['./client'] === 'string'
+    ? pkg.exports['./client'].replace(/^\.\//, '')
+    : (typeof pkg.exports?.['./client']?.default === 'string' ? pkg.exports['./client'].default.replace(/^\.\//, '') : null)
 
   for (const entry of snap.entries) {
     const { rel, normRel, source, bundled } = entry
@@ -198,6 +209,23 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
     const memberNames = new Set(scanned.memberAccess.map((m) => m.member))
     const chainNames = new Set(scanned.memberAccess.map((m) => m.chain))
     const importSources = new Set(scanned.imports.map((i) => i.source))
+
+    if (pluginForm && pkg.dsh?.client && !/node:test|\.test\.|tests?\/|__tests__\//.test(normRel)) {
+      const hasSidebarHere = scanned.strings.some((s) => s.value === 'sidebar.panellist')
+      if (hasSidebarHere) clientBootInfo.hasSidebar = true
+      const isClientEntry = Boolean(clientExportTarget && normRel === clientExportTarget)
+      if (isClientFile || isClientEntry || hasSidebarHere || /-client\.[jt]sx?$/i.test(normRel)) {
+        const topInjectMatch = source.match(/(?:export\s+)?const\s+inject\s*=\s*\[([^\]]*)\]/)
+        const topInjects = topInjectMatch
+          ? [...topInjectMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
+          : []
+        const hasEagerHttpImport = /\bimport\s*\(\s*['"]\/[^'"]+['"]\s*\)/.test(source)
+        clientBootInfo.entries.push({
+          rel, normRel, isClientEntry,
+          hasSidebarHere, topInjects, hasEagerHttpImport,
+        })
+      }
+    }
 
     const syncHits = [...callNames].filter((c) => SYNC_IO_CALLS.has(c))
     if (syncHits.length && !/node:test|\.test\.|tests?\/|scripts?\//.test(rel)) {
@@ -264,6 +292,31 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
       if (topState && !memberNames.has('dispose') && !memberNames.has('off') && !chainNames.has('effect.dispose')) {
         add('lifecycle', 'LOW', rel, `检测到模块顶层单例状态 (${topState[1]})，重载时需防残留`, 'Cordis 插件重载时不会重新求值模块顶层，建议在 dispose 或 apply 时重置。', { priority: 'P2' })
         deduct('lifecycle', 85, 5)
+      }
+    }
+  }
+
+  if (pluginForm && pkg.dsh?.client && clientBootInfo.hasSidebar) {
+    if (pkg.dsh.client.immediately !== true) {
+      add('performance', 'MEDIUM', 'package.json', '侧栏插件未声明 dsh.client.immediately: true（延迟加载）', '未设 immediately: true 时 DSH 会延后装载该客户端模块，侧栏图标明显晚于即时插件出现；建议在 package.json 的 dsh.client 中加入 "immediately": true。', { priority: 'P1', rule: 'client-boot-missing-immediately' })
+      deduct('performance', 60, 10)
+    }
+    const heavyInjects = Array.isArray(pkg.dsh.client.inject)
+      ? pkg.dsh.client.inject.filter((p) => HEAVY_CLIENT_UI_INJECTS.has(p))
+      : []
+    if (heavyInjects.length) {
+      add('performance', 'MEDIUM', 'package.json', `dsh.client.inject 强依赖重型 UI 包阻塞侧栏首显 (${heavyInjects.join(', ')})`, '侧栏入口只需 slots 即可首帧注册；在 dsh.client.inject 强绑会话/设置等重型 UI 包会拖慢整个客户端模块装载，建议移除非必需 inject 并改为 ctx.slots.inject / 子作用域按需挂载。', { priority: 'P1', rule: 'client-boot-blocking-ui-inject' })
+      deduct('performance', 60, 10)
+    }
+    for (const ce of clientBootInfo.entries) {
+      const rpcHits = ce.topInjects.filter((s) => RPC_CLIENT_INJECTS.has(s))
+      if (rpcHits.length && (ce.hasSidebarHere || ce.isClientEntry)) {
+        add('performance', 'MEDIUM', ce.rel, `客户端顶层 inject 强绑 RPC 服务阻塞首帧 (${rpcHits.join(', ')})`, '顶层 inject 包含远程 RPC/配置服务会导致 apply() 等后端握手完成后才执行，拖慢侧栏图标与主槽位注册；建议顶层仅保留 ["slots"]，把设置页与 RPC 订阅下沉至子作用域 ctx.inject([...])。', { priority: 'P1', rule: 'client-boot-rpc-blocks-sidebar' })
+        deduct('performance', 60, 10)
+      }
+      if (ce.isClientEntry && ce.hasEagerHttpImport && !ce.hasSidebarHere) {
+        add('performance', 'MEDIUM', ce.rel, '客户端入口启动期通过网络 import() 延迟挂载侧栏/工作台', '在 apply() 内异步 import 后端静态模块再注册 sidebar.panellist 会把侧栏出图绑定到后端 HTTP 往返；建议在入口同步注册 sidebar.panellist 与懒加载占位组件，仅在用户点击打开面板时再动态 import 主模块。', { priority: 'P1', rule: 'client-boot-eager-import' })
+        deduct('performance', 60, 10)
       }
     }
   }

@@ -282,10 +282,12 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
     }
   }
 
+  const perfIssues = findings.filter((f) => f.dimension === 'performance').map((f) => f.title)
   const cuaVerify = dir ? cuaVerifyPlanFor(pkg, envData, item.profile) : null
   return {
     ...item, name: pkg.name || item.name, version: pkg.version || '0.0.0', targetVersion: effectiveTarget,
-    buildStatus: build.status, score: audit.overallScore, status: healthStatus, healthStatus,
+    buildStatus: build.status, score: audit.overallScore, performanceScore: audit.scores?.performance ?? null, perfIssues,
+    status: healthStatus, healthStatus,
     criticalCount, highCount, mediumCount, issues, findingsCount: findings.length,
     peerPatch: audit.peerPatch || [], compatPatch: audit.compatPatch || [],
     ...(cuaVerify ? { cuaVerifyPlan: cuaVerify } : {}),
@@ -297,8 +299,8 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
 function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = null } = {}) {
   const mem = new Map(), stats = { hits: 0, misses: 0, invalidated: 0 }
   if (process.env.DSH_PFA_NO_CACHE === '1') return { get: (k) => mem.get(k), set: (k, v) => mem.set(k, v), flush() {}, stats: { ...stats, disabled: true } }
-  // v2：旧 v1 条目用顶层目录 mtime 指纹，已确认会假绿，不复用。
-  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v2.json')
+  // v3：纳入客户端首帧性能规则（immediately/重型 inject/RPC 阻塞/eager import），不复用旧 v2 缓存。
+  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v3.json')
   const envStamp = `${toolStamp().tool?.version || '0'}\0${hostVersion || ''}\0${desktopHostVersion || ''}`
   let disk = { envStamp, entries: {} }, dirty = false
   const parsed = readJsonSafe(cacheFile)
@@ -405,6 +407,10 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   const total = items.length, healthy = items.filter((r) => r.healthStatus === HEALTH_STATUS.HEALTHY).length, warning = items.filter((r) => r.healthStatus === HEALTH_STATUS.WARNING).length, broken = items.filter((r) => r.healthStatus === HEALTH_STATUS.BROKEN).length
   const byPlatform = { web: items.filter((x) => x.platform === 'web'), app: items.filter((x) => x.platform === 'app'), core: items.filter((x) => x.platform === 'core') }
   const byState = { running: items.filter((x) => x.state === LIFECYCLE_STATE.RUNNING), enabled: items.filter((x) => x.state === LIFECYCLE_STATE.ENABLED), disabled: items.filter((x) => x.state === LIFECYCLE_STATE.DISABLED), workspace: items.filter((x) => x.sourceType === 'WORKSPACE') }
+  const performanceRanking = items
+    .filter((x) => typeof x.performanceScore === 'number' && x.performanceScore < 100)
+    .sort((a, b) => a.performanceScore - b.performanceScore || (b.perfIssues?.length || 0) - (a.perfIssues?.length || 0))
+    .map((x) => ({ name: x.name, profile: x.profile ?? null, performanceScore: x.performanceScore, perfIssues: x.perfIssues || [] }))
   const summary = {
     total, healthy, warning, broken, hostVersion: hostInfo?.version || null, targetVersion: targetVer,
     desktopHostVersion: envData?.desktopApp?.hostVersion || null, targetVersionByPlatform: { app: envData?.desktopApp?.hostVersion || targetVer, web: targetVer },
@@ -414,6 +420,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     cache: auditCache.stats || null,
     byPlatform: { webCount: byPlatform.web.length, appCount: byPlatform.app.length, coreCount: byPlatform.core.length },
     byState: { runningCount: byState.running.length, enabledCount: byState.enabled.length, disabledCount: byState.disabled.length, workspaceCount: byState.workspace.length },
+    performanceRanking,
     plugins: items,
   }
 
@@ -466,6 +473,12 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   printSection('四、已安装 Desktop (APP)', byPlatform.app.filter((x) => x.sourceType !== 'WORKSPACE'))
   printSection('五、已禁用 (DISABLED)', byState.disabled)
   process.stdout.write(`\n【统计】共 ${total} | 健康: ${healthy} | 需优化: ${warning} | 高危: ${broken}\n`)
+  if (performanceRanking.length) {
+    process.stdout.write(`【启动与性能告警 Top】共 ${performanceRanking.length} 个插件存在启动/性能扣分：\n`)
+    for (const p of performanceRanking.slice(0, 8)) {
+      process.stdout.write(`  - ${p.name.padEnd(28)} perf=${String(p.performanceScore).padStart(3)}/100  ${p.perfIssues[0] || ''}\n`)
+    }
+  }
   if (args.prReady) {
     process.stdout.write(`【PR 基线】可建分支: ${prReadyList.length} | 上游已更新: ${upstreamUpdatableList.length} | 被拦截: ${prBlockedList.length}\n`)
   }
