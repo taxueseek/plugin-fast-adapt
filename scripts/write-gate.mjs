@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// write-gate.mjs —— 造完即验：硬门禁（entry/smoke/critical）+ 软指标透传（编排走共享内核 engine）。
+// write-gate.mjs —— 造完即验：硬门禁（entry/smoke/critical/manifest/naming/secrets）+ 软指标透传（编排走共享内核 engine）。
 import path from 'node:path'
 import { printJson } from './lib/scanner.mjs'
 import { probeEnvironment } from './env-doctor.mjs'
 import { analyzePlugin, resolveLocalGuideRoot } from './lib/engine.mjs'
+import { checkPluginManifest, checkNamingProjection, checkHardcodedSecrets } from './lib/gate-rules.mjs'
+import { readPackageJson } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { usageError } from './lib/usage.mjs'
 
@@ -12,6 +14,17 @@ export async function runWriteGate(pluginDir, { guideRoot = null, localVersion =
   const env = detectEnv(root), activation = env.activation, harnessVersion = env.globalDsh?.version || null
 
   hardGates.push({ gate: 'entry', pass: Boolean(activation?.checked && activation.entry.ready), detail: activation?.checked ? `main=${activation.entry.file} ${activation.entry.ready ? '存在' : '不存在'}` : (activation?.reason || '未检查') })
+
+  // 三条确定式静态门（方案 A）：清单合法性 / 命名投影对账 / 明文密钥扫描。
+  // 编排前先判——静态问题（坏清单、投影漂移、明文密钥）与宿主版本无关，逃不过冒烟也逃不过这里；
+  // 清单与命名对象缺席时诚实跳过并在 detail 披露，密钥门对全部可扫文件生效。
+  const pkg = readPackageJson(root)
+  const manifestGate = checkPluginManifest(root)
+  hardGates.push({ gate: 'manifest', pass: manifestGate.pass, detail: manifestGate.detail, ...(manifestGate.hits ? { hits: manifestGate.hits } : {}) })
+  const namingGate = checkNamingProjection(root, pkg)
+  hardGates.push({ gate: 'naming', pass: namingGate.pass, detail: namingGate.detail, ...(namingGate.hits ? { hits: namingGate.hits } : {}), ...(namingGate.issues ? { issues: namingGate.issues } : {}) })
+  const secretsGate = checkHardcodedSecrets(root)
+  hardGates.push({ gate: 'secrets', pass: secretsGate.pass, detail: secretsGate.detail, ...(secretsGate.hits ? { hits: secretsGate.hits } : {}) })
 
   // 指南自动发现：本地分支快照优先，再退 tag 缓存（零网络）
   let resolvedGuide = guideRoot
@@ -55,7 +68,7 @@ export async function runWriteGate(pluginDir, { guideRoot = null, localVersion =
     plugin: root, harnessVersion, guideRoot: resolvedGuide,
     verdict: hardGates.every((g) => g.pass) ? 'pass' : 'fail',
     hardGates, discretion, skipped,
-    caveat: '硬门禁仅三条（entry/smoke/critical），pass 不等于插件合格；软指标在 discretion 区待人工裁量',
+    caveat: '硬门禁六条（entry/smoke/critical/manifest/naming/secrets），pass 不等于插件合格；软指标在 discretion 区待人工裁量',
   }
 }
 

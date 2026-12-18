@@ -1,0 +1,12 @@
+{
+  "id": "gate-secret-literal",
+  "source": "方案 A 实测 2026-12-18（plugin-dev validator 密钥扫描在出生证缺席）",
+  "symptom": "入口含 sk- 前缀明文密钥字面量时旧出生证照常 pass，密钥随插件分发外泄",
+  "rootCause": "出生证三门无密钥面；静态扫描只收带前缀形态与显式赋值，拼接构造的运行时密钥属静态边界（见 gate-rules.test.mjs 钉界断言）",
+  "fix": "lib/gate-rules.mjs 密钥门：前缀形态与显式密钥赋值双形扫描，命中报文件行号与长度，绝不回显原文",
+  "check": {
+    "kind": "gate",
+    "assert": "secrets.hits.length >= 1 && secrets.hits[0].pattern === 'sk-prefix' && secrets.hits[0].file === 'lib/index.js'"
+  },
+  "fingerprint": "gate:secret-literal"
+}

@@ -62,6 +62,7 @@ process.on('exit', () => {
 // 用例登记与运行在 scripts/self-test/harness.mjs；各节拆到同目录 *.test.mjs（2200 行门禁见文件末）。
 import { test, tmpPluginDir, tmpDir, runTests, tests } from './self-test/harness.mjs'
 import './self-test/scaffold.test.mjs'
+import './self-test/gate-rules.test.mjs'
 import './self-test/desktop.test.mjs'
 import './self-test/ghost.test.mjs'
 import './self-test/plan-a.test.mjs'

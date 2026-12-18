@@ -35,6 +35,9 @@
 | `lifecycle-managed-and-cli` | Cordis 自动托管的 `ctx.on`、短流 `req.on` 与独立 `bin`/shebang CLI 脚本被误报成重载生命周期泄漏 | 本机实测 2026-11-27（`dsh-turn-guard`、`dsh-doubao-connect`、`dsh-agy-link`） | `fixtures/lifecycle-managed-and-cli/` |
 | `peer-schemastery-rationale` | `@deepseek-ai/schemastery` 在 `dependencies` 中沿用过时的「类型断言失效」P0 文案，忽略 Cordis 4.1+ Standard Schema 校验 | 外部 PR 反馈 `Scorp1o117/dsh-soul-md#29`（2026-11-27 吸收） | `fixtures/peer-schemastery-rationale/` |
 | `regex-after-keyword` | `return /['"]/.test(s)` 被当成除号，正则里的引号把后续代码吞成字符串，文件里真实的 `process.on('exit')` 泄漏没被 lifecycle-unpaired-resource 报出来（真漏报）。本机 1299 个真实源文件逐个对比两版掩码，命中 1 个：`dsh-ops/src/download-guard/detect.ts` | 本机复盘 2026-11-29（通读词法层，对照 `regex-literal-masking` 的修法发现只修了运算符一侧） | `fixtures/regex-after-keyword/` |
+| `gate-manifest-invalid` | `.claude-plugin/plugin.json` 的 name 非 kebab 且缺 version 时旧出生证照常 pass，坏清单直到装机才暴露 | 方案 A 实测 2026-12-18（对照官方 plugin-dev validator 清单面） | `fixtures/gate-manifest-invalid/` |
+| `gate-naming-drift` | 命名清单登记的工具名与入口静态注册名漂移时旧出生证照常 pass，装机后按登记名调用必然失败 | 方案 A 实测 2026-12-18 | `fixtures/gate-naming-drift/` |
+| `gate-secret-literal` | 入口含 sk- 前缀明文密钥字面量时旧出生证照常 pass，密钥随插件分发外泄 | 方案 A 实测 2026-12-18 | `fixtures/gate-secret-literal/` |
 
 ## F4 场测结论（2026-11-09）
 

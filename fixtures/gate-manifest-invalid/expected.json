@@ -1,0 +1,12 @@
+{
+  "id": "gate-manifest-invalid",
+  "source": "方案 A 实测 2026-12-18（plugin-dev validator 清单面在出生证缺席）",
+  "symptom": ".claude-plugin/plugin.json 的 name 非 kebab 且缺 version 时，旧出生证照常 pass，坏清单直到装机才暴露",
+  "rootCause": "write-gate 三条硬门禁只看入口存在、冒烟、指南 critical；清单合法性从未进入出生证判定",
+  "fix": "lib/gate-rules.mjs 清单门：name 须小写 kebab、version 须语义版本；无清单文件诚实跳过并披露",
+  "check": {
+    "kind": "gate",
+    "assert": "manifest.pass === false && /kebab/.test(manifest.detail) && /version/.test(manifest.detail)"
+  },
+  "fingerprint": "gate:manifest-invalid"
+}

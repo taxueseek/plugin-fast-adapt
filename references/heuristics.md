@@ -155,3 +155,11 @@ deleted / dropped / no longer / replaced by / moved to），对 Change 和 Migra
 2. **`waterfall-missing-next` 实参委托识别**：除了函数体代码区直接调用裸 `next(`，`helper(options, next)` 一类把 `next` 作为函数调用实参委托给下游也是合法透传（实测 `dsh-llm-verifier` `iot.stream(options, next)`）；判定限定在代码区实参位且排除控制流关键字、嵌套函数形参与赋值/注释误算，防止漏报真断链。
 3. **生命周期维度 4 与独立 CLI 边界**：`plugin-audit` 放弃裸 `callNames.has('on')`，改按完整成员链聚焦长驻外部资源（`process.on`/`addEventListener`/`watch`）与代码区原生 `setInterval(`，自然放行 Cordis 托管的 `ctx.on` 与短生命周期流 `req.on`；同时 `package.json#bin` 或带 Node shebang 的独立子进程脚本（非 `main`/`exports` 入口）不套用 Cordis 热重载清理规则。
 4. **`@deepseek-ai/schemastery` 依赖分层措辞**：Cordis 4.1+ 通过 Standard Schema（`Config["~standard"].validate()`）校验配置，不再因私装副本触发 `instanceof` 校验失效；`cordis`/`@deepseek-ai/cordis`/`@deepseek-ai/dsh`/裸 `schemastery` 保持 P0，已加作用域的 `@deepseek-ai/schemastery` 拆为 P1 契约建议，依据对齐官方发布文档与 `.volatile()` 版本一致性。
+
+## 八、出生证静态门判据（2026-12-18 方案 A 新增三条）
+
+借鉴面是官方 plugin-dev validator 的结构检查，但每条都按本仓的误报纪律收窄过，且各配两侧夹具（必红与必绿），只进 `write-gate` 不进 `run.mjs`：
+
+1. **清单门**：`.claude-plugin/plugin.json` 存在才查（DSH 原生插件无此清单，缺席诚实跳过并披露）；`name` 须小写 kebab、`version` 须语义版本。此门只管清单形状，不管与 `package.json` 的版本一致性（那条由 `release-rules` 在发本仓自己时管，对象插件发自己时用户自理）。
+2. **命名门**：判据刻意只剩骨架必然满足、漂移必然破坏的三点——包名登记一致、loaderId 合法、静态注册工具名与登记清单双向对账。查过一轮更严的版本（登记工具必须逐个在入口出现、服务名必须有类导出），发现脚手架对五形态统一登记工具名与服务名，严查必然误杀干净骨架，故收窄：入口无静态注册调用时跳过工具子项并在 detail 披露，归 `smoke` 门管；形态混用（默认导出与具名 `name`/`apply` 并存）仍判红。两条窄判据各有夹具钉住（`gate-naming-drift` 必红；干净五形态必绿的断言在自检里）。
+3. **密钥门**：只收带前缀形态（sk-、gh 前缀、AKIA、私钥头）与显式密钥赋值，不收裸长串——裸长串的误报面（哈希、夹具、文档示例）与本仓前科同型。拼接构造的密钥（`'sk-' + ...`）静态扫不到前缀，属明确披露的静态边界，不假装覆盖。命中只报文件、行号、形态与长度，绝不回显原文，是因为出生证会进日志与 PR 草案，密钥片段本身就是泄漏。

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "policy": "dsh-plugin-naming/v1",
+  "plugin": {
+    "namespace": "fixture",
+    "name": "gate-naming",
+    "coordinate": "fixture/gate-naming",
+    "packageName": "@fixture/dsh-gate-naming"
+  },
+  "names": {
+    "pluginNames": [
+      "gate-naming"
+    ],
+    "loaderIds": [
+      "fixture-gate-naming"
+    ],
+    "services": [
+      "fixtureGateNamingIndex"
+    ],
+    "tools": [
+      "drifted_tool"
+    ],
+    "commands": [
+      "fixture-gate-naming"
+    ],
+    "skills": [
+      "fixture-gate-naming"
+    ],
+    "skillProviders": [
+      "fixture-gate-naming-filesystem"
+    ],
+    "events": [
+      "fixture-gate-naming/ready"
+    ],
+    "settingsNamespaces": [
+      "fixture-gate-naming"
+    ],
+    "routes": [
+      {
+        "kind": "exact",
+        "path": "/api/plugins/fixture-gate-naming/query"
+      }
+    ]
+  }
+}

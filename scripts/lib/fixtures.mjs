@@ -10,6 +10,7 @@ import { gitChildEnv, removeDirSafely } from './proc-env.mjs'
 import { probePackageJson, readPackageJson } from './package-json.mjs'
 import { phasesOf, summaryOf } from './run-states.mjs'
 import { resolvePackageSubpathOnHost } from './host-scope.mjs'
+import { checkPluginManifest, checkNamingProjection, scanHardcodedSecrets } from './gate-rules.mjs'
 
 const FIXTURES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'fixtures')
 const EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
@@ -98,6 +99,13 @@ const CHECKERS = {
   subpath(id, check) {
     const result = resolvePackageSubpathOnHost(check.specifier, { location: path.join(inputDir(id), 'host', 'node_modules', '@deepseek-ai', 'dsh') })
     return { pass: evaluateAssert(check.assert, { result }), detail: result }
+  },
+  gate(id, check) {
+    const dir = inputDir(id)
+    const manifest = checkPluginManifest(dir)
+    const naming = checkNamingProjection(dir, readPackageJson(dir))
+    const secrets = scanHardcodedSecrets(dir)
+    return { pass: evaluateAssert(check.assert, { manifest, naming, secrets }), detail: { manifest, naming, secrets: { hits: secrets.hits, filesScanned: secrets.filesScanned } } }
   },
 }
 

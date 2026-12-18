@@ -1,0 +1,5 @@
+{
+  "name": "Bad Name With Spaces",
+  "description": "fixture: invalid manifest",
+  "author": { "name": 42 }
+}

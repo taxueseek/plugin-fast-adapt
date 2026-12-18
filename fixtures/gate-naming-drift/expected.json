@@ -1,0 +1,12 @@
+{
+  "id": "gate-naming-drift",
+  "source": "方案 A 实测 2026-12-18（plugin-dev validator 命名面对账在出生证缺席）",
+  "symptom": "命名清单登记的工具名与入口真实注册名漂移时，旧出生证照常 pass，装机后按登记名调用必然失败",
+  "rootCause": "命名投影只有 scaffold 写路径一项校验，write-gate 从不回读对账；手改清单或手改入口都会静默漂移",
+  "fix": "lib/gate-rules.mjs 命名门：静态注册工具名集合与登记清单双向差集对账；无静态注册时跳过该子项并在 detail 披露（归 smoke 门管）",
+  "check": {
+    "kind": "gate",
+    "assert": "naming.pass === false && /drifted_tool/.test(naming.detail)"
+  },
+  "fingerprint": "gate:naming-drift"
+}

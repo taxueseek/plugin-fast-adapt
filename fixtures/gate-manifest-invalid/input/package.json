@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/dsh-gate-manifest",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": { ".": "./lib/index.js" }
+}

@@ -4,9 +4,9 @@
 
 **宿主一升级，插件就报错？30 秒帮你查清原因并修好。**
 
-`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 421 项自检，支持命令行与 AI Agent Skill 两种用法。
+`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 429 项自检，支持命令行与 AI Agent Skill 两种用法。
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-421项断言-brightgreen.svg)](#依赖与自检)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-429项断言-brightgreen.svg)](#依赖与自检)
 
 [English](README.md) | 简体中文 | [日本語](README.ja.md) · 最新实机验证：**DSH `0.3.0-rc.3`**（latest/next 通道；指南与 Release Notes 覆盖至 `0.3.0-rc.3`，共 26 个版本）· [安全姿态](#安全姿态)
 
@@ -74,7 +74,7 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 | 升级后隐性故障 | 肉眼翻日志、手删残留包 | `doctor` 自动取证 `ghostHost`（旧进程）与 `falseGreen`（tsconfig 假绿），`env-heal` 安全移入 `.trash/` |
 | 多插件 / 桌面端治理 | 逐个目录手工排查 | `fleet` 一键扫描 Web / Desktop（`app.asar`）/ 活跃进程与工作区，支持 `--apply-compat` 与 `--pr-ready` |
 | 从零写新插件 | 抄模板、猜命名与挂载规则 | `new` 一条命令生成五形态可运行插件，真基类装载校验 + `write-gate` 出「出生证」 |
-| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**421 项自检**离线全绿 |
+| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**429 项自检**离线全绿 |
 
 ## 四条车道
 
@@ -226,7 +226,7 @@ node scripts/scaffold.mjs taxueseek/my-tool --form tool|hook|service|config|llm-
 node scripts/write-gate.mjs <插件目录>   # 出生证：硬门禁自动判，软指标透传待裁量
 ```
 
-硬门禁仅三条（入口产物存在、冒烟通过、对官方指南 critical 零命中），fail 即退出码 1；audit 分数、high/medium 命中、mockFallbacks、未挂载 profile 全部进 discretion 区标「人工裁量」，不替用户说「合格」。指南自动发现走 guide-sync 缓存（零网络），新插件核查面是全部历史走廊；刚 scaffold 完加 `--skip-smoke` 免重复冒烟。
+硬门禁六条（入口产物存在、冒烟通过、对官方指南 critical 零命中，另加三条确定式静态门：清单合法性、命名投影对账、明文密钥扫描），fail 即退出码 1；audit 分数、high/medium 命中、mockFallbacks、未挂载 profile 全部进 discretion 区标「人工裁量」，不替用户说「合格」。指南自动发现走 guide-sync 缓存（零网络），新插件核查面是全部历史走廊；刚 scaffold 完加 `--skip-smoke` 免重复冒烟。
 
 ## 依赖与自检
 
@@ -237,7 +237,7 @@ node scripts/write-gate.mjs <插件目录>   # 出生证：硬门禁自动判，
 自检：
 
 ```sh
-npm test   # node scripts/self-test.mjs，421 项断言
+npm test   # node scripts/self-test.mjs，429 项断言
 ```
 
 开发者建议启用提交前门禁（一次性）：`git config core.hooksPath .githooks`——commit 时自动跑自检，改完真源忘了 sync-skill 在这一刻被拦。加减测试用例后跑 `npm run docs:sync`，把断言数写回 SKILL.md 与三份 README（这个数字只由它写）。
@@ -255,7 +255,7 @@ npm test   # node scripts/self-test.mjs，421 项断言
 | `scripts/run-log.mjs` | 运行日志查看（list/show）、交叉核对（doctor：运行日志×宿主启动日志）与脱敏导出（sanitize）；`list` 也列出单独跑的体检/环境探测/巡检记录（带标签，不参与账本直通与 doctor） |
 | `scripts/seams.mjs` | 接缝查询：一个包名/API 符号在官方指南锚点表与本机宿主里的双源结论；无显式指南根时优先默认分支受管快照 |
 | `scripts/scaffold.mjs` | 从零造插件：一条命令生成五形态可运行插件（package.json 不变量＋完整形态入口＋挂载层＋命名投影），生成即验证 |
-| `scripts/write-gate.mjs` | 造完即验：编排冒烟＋启用就绪＋五维体检＋官方指南核查出「出生证」；硬门禁仅三条自动判，软指标只透传不拍板 |
+| `scripts/write-gate.mjs` | 造完即验：编排冒烟＋启用就绪＋五维体检＋官方指南核查出「出生证」；硬门禁六条自动判，软指标只透传不拍板 |
 | `scripts/env-doctor.mjs` | 探测本机 DSH 环境（版本、覆盖层、插件、进程、启用就绪度、幽灵宿主、tsconfig 假绿） |
 | `scripts/env-heal.mjs` | 覆盖层旧包自愈（默认 dry-run） |
 | `scripts/guide-sync.mjs` | 定目标版本 + 取官方升级指南（默认分支受管快照 1 小时 TTL，tag 仅离线兜底并标 frozen） |

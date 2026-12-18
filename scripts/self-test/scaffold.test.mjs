@@ -161,7 +161,7 @@ test('scaffold：Windows 模拟下宿主探测不依赖 POSIX 布局', () => {
 })
 
 // ── 创作体检门（造完即验）────────────────────────────────────────────────────
-// 核心设计是判定分层：硬门禁只有三条（entry/smoke/critical），fail 才判红；
+// 核心设计是判定分层：硬门禁六条（entry/smoke/critical/manifest/naming/secrets），fail 才判红；新增三条的回归在 gate-rules.test.mjs；
 // audit 分数、high/medium 命中、WARN 全部只透传进 discretion 不拍板。
 // 断言围绕两件事：硬门禁真的拦得住，软指标真的不越权。
 

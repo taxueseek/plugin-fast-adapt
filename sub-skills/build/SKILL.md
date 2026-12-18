@@ -18,4 +18,4 @@ node scripts/write-gate.mjs <插件目录> [--guide <guide-root>] [--skip-smoke]
 - **scaffold**：生成免构建纯 ESM 五件套（`package.json`、`lib/index.js`、`cordis.patch.yml`、`dsh-plugin.naming.json`、`README.md` + `.gitignore`），按 collision-resistant 规则全量推导命名，当场跑内存冒烟（tool/hook）与真宿主基类装载验证（五形态）；目标目录非空拒绝覆盖。
 - **客户端契约（DSH `0.2.3-alpha.2+`）**：Web/Desktop 运行时为 React 19，`react`/`react-dom` 置入 `peerDependencies: "^19.3.1"` 并保持构建期 external；`ui-slots`/`ui-primitives`/`ui-dockkit` 推荐通过 `<包名>/client` 子路径引用。
 - **quick-smoke**：纯内存 Mock Cordis 上下文，按真契约拦截未声明 `inject` 的宿主服务访问；`mockFallbacks` 越多可信度越低，真冷启动用 `run.mjs --real-smoke`。
-- **write-gate**：硬门禁仅三条（`entry` / `smoke` / `code-scan-critical`，fail 退出码 1）；其余五维评分、high/medium 命中与未挂载事实全部进 `discretion` 区由人工裁量。
+- **write-gate**：硬门禁六条（`entry` / `smoke` / `code-scan-critical` / `manifest` / `naming` / `secrets`，fail 退出码 1）；新增三条为确定式静态门——清单合法性（`.claude-plugin/plugin.json` 缺席诚实跳过）、命名投影对账（静态注册工具名与 `dsh-plugin.naming.json` 双向差集）、明文密钥扫描（前缀形态与显式赋值，命中只报文件行号不回显原文）；其余五维评分、high/medium 命中与未挂载事实全部进 `discretion` 区由人工裁量。判据依据见 `references/heuristics.md` 第八节。

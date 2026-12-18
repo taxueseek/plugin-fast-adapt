@@ -59,7 +59,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 参考文档：`references/user-guide.md`、`references/legacy-migration-sop.md`、`references/heuristics.md`、`references/incident-ledger.md`、`references/ci-snippet.md`。
 
 ```sh
-npm test              # 421 项断言（零网络、零外部依赖）
+npm test              # 429 项断言（零网络、零外部依赖）
 npm run docs:sync     # 同步断言数到文档
 ```
 
@@ -83,7 +83,7 @@ npm run docs:sync     # 同步断言数到文档
 | `plugin-audit.mjs` | 五维架构体检（性能/弹性/预算/生命周期/常设规则）与 peer/compat 建议 |
 | `log-doctor.mjs` | 解析 `~/.dsh/logs/` 宿主日志与桌面 APP 崩溃报告 |
 | `scaffold.mjs` | 五形态插件脚手架，生成即验证 |
-| `write-gate.mjs` | 创作体检门：硬门禁（entry/smoke/critical）自动判，软指标透传 |
+| `write-gate.mjs` | 创作体检门：硬门禁六条（entry/smoke/critical/manifest/naming/secrets）自动判，软指标透传 |
 | `sync-skill.mjs` | 技能面同步与漂移检查 |
 | `sync-doc-count.mjs` | 自检断言数唯一写入口（`npm run docs:sync`） |
 | `release-check.mjs` | 发布前只读预检（版本一致/pack/tag/npm/自检/工作区） |
