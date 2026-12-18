@@ -47,32 +47,29 @@ test('extractSymbolsFromDts：从类型声明中提取导出符号，注释不�
 
 test('extractPackageSignature：正确提取 package.json 子路径与类型入口', () => {
   const dir = tmpPluginDir('pkg-sig')
-  try {
-    const pkg = {
-      name: '@deepseek-ai/dsh-test-suite',
-      version: '1.2.0',
-      exports: {
-        '.': './lib/index.js',
-        './client': './lib/client.js',
-        './settings': './lib/settings.js',
-      },
-      types: 'lib/index.d.ts',
-    }
-    fs.mkdirSync(path.join(dir, 'lib'), { recursive: true })
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
-    fs.writeFileSync(path.join(dir, 'lib', 'index.d.ts'), 'export declare function start(): void;\n')
-
-    const sig = extractPackageSignature(dir)
-    assert.strictEqual(sig.package, '@deepseek-ai/dsh-test-suite')
-    assert.strictEqual(sig.version, '1.2.0')
-    assert.ok(sig.subpaths.includes('.'), '应包含根导出')
-    assert.ok(sig.subpaths.includes('./client'), '应包含 client 子路径')
-    assert.ok(sig.subpaths.includes('./settings'), '应包含 settings 子路径')
-    assert.strictEqual(sig.symbols.length, 1)
-    assert.strictEqual(sig.symbols[0].name, 'start')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+  const pkg = {
+    name: '@deepseek-ai/dsh-test-suite',
+    version: '1.2.0',
+    exports: {
+      '.': './lib/index.js',
+      './client': './lib/client.js',
+      './settings': './lib/settings.js',
+    },
+    types: 'lib/index.d.ts',
   }
+  fs.mkdirSync(path.join(dir, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
+  fs.writeFileSync(path.join(dir, 'lib', 'index.d.ts'), 'export declare function start(): void;\n')
+
+  const sig = extractPackageSignature(dir)
+  assert.strictEqual(sig.package, '@deepseek-ai/dsh-test-suite')
+  assert.strictEqual(sig.version, '1.2.0')
+  assert.ok(sig.subpaths.includes('.'), '应包含根导出')
+  assert.ok(sig.subpaths.includes('./client'), '应包含 client 子路径')
+  assert.ok(sig.subpaths.includes('./settings'), '应包含 settings 子路径')
+  assert.strictEqual(sig.symbols.length, 1)
+  assert.strictEqual(sig.symbols[0].name, 'start')
+
 })
 
 test('diffTypeSignatures：精准识别消失的包、子路径与符号（P0 破坏性变更）', () => {
@@ -186,31 +183,28 @@ test('loadSynthesizedGuides：rootDir 生效，第五个参数不再是摆设', 
   // 仍读硬编码的缓存目录——传别的目录会被静默忽略。这里把指南写进自定义目录，
   // 断言只有显式传 rootDir 才读到，且默认目录读不到，钉死这条参数链。
   const dir = tmpPluginDir('synth-dir')
-  try {
-    const guides = [{
-      version: '0.9.9',
-      virtual: true,
-      source: 'types-diff',
-      anchors: { packages: [], members: ['legacyRun'], codes: [] },
-    }]
-    // 走真实写侧：writeSynthesizedGuides 必须支持 rootDir，与读侧对称。
-    // 旧实现写侧硬编码默认目录，于是「能读自定义目录，但没有任何代码路径会往
-    // 自定义目录写」——参数链只通了半条，测试也只能手工造文件绕过写侧。
-    const written = writeSynthesizedGuides('0.9.8', guides, { rootDir: dir })
-    assert.ok(written.startsWith(dir), `写侧应落进传入的 rootDir，实际 ${written}`)
+  const guides = [{
+    version: '0.9.9',
+    virtual: true,
+    source: 'types-diff',
+    anchors: { packages: [], members: ['legacyRun'], codes: [] },
+  }]
+  // 走真实写侧：writeSynthesizedGuides 必须支持 rootDir，与读侧对称。
+  // 旧实现写侧硬编码默认目录，于是「能读自定义目录，但没有任何代码路径会往
+  // 自定义目录写」——参数链只通了半条，测试也只能手工造文件绕过写侧。
+  const written = writeSynthesizedGuides('0.9.8', guides, { rootDir: dir })
+  assert.ok(written.startsWith(dir), `写侧应落进传入的 rootDir，实际 ${written}`)
 
-    const fromCustom = loadSynthesizedGuides('0.9.8', { rootDir: dir })
-    assert.strictEqual(fromCustom.length, 1, '显式 rootDir 应读到自定义目录里的合成指南')
-    assert.strictEqual(fromCustom[0].source, 'types-diff')
+  const fromCustom = loadSynthesizedGuides('0.9.8', { rootDir: dir })
+  assert.strictEqual(fromCustom.length, 1, '显式 rootDir 应读到自定义目录里的合成指南')
+  assert.strictEqual(fromCustom[0].source, 'types-diff')
 
-    const fromDefault = loadSynthesizedGuides('0.9.8')
-    assert.strictEqual(fromDefault.length, 0, '自定义目录不写进默认缓存时，默认目录不该凭空出现同基线文件')
+  const fromDefault = loadSynthesizedGuides('0.9.8')
+  assert.strictEqual(fromDefault.length, 0, '自定义目录不写进默认缓存时，默认目录不该凭空出现同基线文件')
 
-    // maxVersion 仍生效：to > maxVersion 时整份丢弃
-    assert.strictEqual(loadSynthesizedGuides('0.9.8', { rootDir: dir, maxVersion: '0.9.0' }).length, 0)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  // maxVersion 仍生效：to > maxVersion 时整份丢弃
+  assert.strictEqual(loadSynthesizedGuides('0.9.8', { rootDir: dir, maxVersion: '0.9.0' }).length, 0)
+
 })
 
 test('fetchVersionSignatureFromNpm：并发补全 @deepseek-ai/dsh-* 子包签名并容忍单个子包 404', async () => {
@@ -269,27 +263,24 @@ test('fetchVersionSignatureFromNpm：并发补全 @deepseek-ai/dsh-* 子包签�
 test('虚拟指南锚点边界：只删符号不误报保留符号的 import，删子路径只命中该子路径', async () => {
   const { scanPlugin } = await import('../code-scan.mjs')
   const dir = tmpPluginDir('typesdiff-anchor-boundary')
-  try {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'vg-boundary', version: '1.0.0', main: 'src/index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' } }))
-    const guides = synthesizeGuidesFromDiff({
-      fromVersion: '0.2.1', toVersion: '0.2.2', breakingCount: 2,
-      changes: [
-        { type: 'REMOVED_SYMBOL', package: '@deepseek-ai/dsh-core', symbol: 'legacyRun', severity: 'high', priority: 'P0', description: '导出符号 legacyRun 已移除' },
-        { type: 'REMOVED_SUBPATH', package: '@deepseek-ai/dsh-subagent', subpath: './legacy-api', severity: 'critical', priority: 'P0', description: '子路径 ./legacy-api 已移除' },
-      ],
-    })
-    // 只 import 包与保留子路径：不应产生任何命中
-    fs.writeFileSync(path.join(dir, 'src', 'index.js'), "import { keepMe } from '@deepseek-ai/dsh-core'\nimport { x } from '@deepseek-ai/dsh-subagent/types'\nexport function apply() { return keepMe(x) }\n")
-    const clean = scanPlugin(dir, guides, { localVersion: '0.2.1', targetVersion: '0.2.2', hostInfo: null, verifyHost: false })
-    assert.strictEqual(clean.findingCount, 0, `保留符号/子路径不应被报：${JSON.stringify(clean.findings)}`)
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'vg-boundary', version: '1.0.0', main: 'src/index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.3.0-rc.2' } }))
+  const guides = synthesizeGuidesFromDiff({
+    fromVersion: '0.2.1', toVersion: '0.2.2', breakingCount: 2,
+    changes: [
+      { type: 'REMOVED_SYMBOL', package: '@deepseek-ai/dsh-core', symbol: 'legacyRun', severity: 'high', priority: 'P0', description: '导出符号 legacyRun 已移除' },
+      { type: 'REMOVED_SUBPATH', package: '@deepseek-ai/dsh-subagent', subpath: './legacy-api', severity: 'critical', priority: 'P0', description: '子路径 ./legacy-api 已移除' },
+    ],
+  })
+  // 只 import 包与保留子路径：不应产生任何命中
+  fs.writeFileSync(path.join(dir, 'src', 'index.js'), "import { keepMe } from '@deepseek-ai/dsh-core'\nimport { x } from '@deepseek-ai/dsh-subagent/types'\nexport function apply() { return keepMe(x) }\n")
+  const clean = scanPlugin(dir, guides, { localVersion: '0.2.1', targetVersion: '0.2.2', hostInfo: null, verifyHost: false })
+  assert.strictEqual(clean.findingCount, 0, `保留符号/子路径不应被报：${JSON.stringify(clean.findings)}`)
 
-    // 真调用被移除符号 + import 被移除子路径 → 两类命中都要出现
-    fs.writeFileSync(path.join(dir, 'src', 'index.js'), "import { x } from '@deepseek-ai/dsh-subagent/legacy-api'\nexport function apply() { legacyRun(x) }\n")
-    const hit = scanPlugin(dir, guides, { localVersion: '0.2.1', targetVersion: '0.2.2', hostInfo: null, verifyHost: false })
-    assert.ok(hit.findings.some((f) => f.kind === 'package' && f.symbol === '@deepseek-ai/dsh-subagent/legacy-api' && f.severity === 'critical'), JSON.stringify(hit.findings))
-    assert.ok(hit.findings.some((f) => f.kind === 'member' && f.symbol === 'legacyRun'), JSON.stringify(hit.findings))
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  // 真调用被移除符号 + import 被移除子路径 → 两类命中都要出现
+  fs.writeFileSync(path.join(dir, 'src', 'index.js'), "import { x } from '@deepseek-ai/dsh-subagent/legacy-api'\nexport function apply() { legacyRun(x) }\n")
+  const hit = scanPlugin(dir, guides, { localVersion: '0.2.1', targetVersion: '0.2.2', hostInfo: null, verifyHost: false })
+  assert.ok(hit.findings.some((f) => f.kind === 'package' && f.symbol === '@deepseek-ai/dsh-subagent/legacy-api' && f.severity === 'critical'), JSON.stringify(hit.findings))
+  assert.ok(hit.findings.some((f) => f.kind === 'member' && f.symbol === 'legacyRun'), JSON.stringify(hit.findings))
+
 })

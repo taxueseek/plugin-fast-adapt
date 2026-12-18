@@ -60,7 +60,7 @@ process.on('exit', () => {
 })
 
 // 用例登记与运行在 scripts/self-test/harness.mjs；各节拆到同目录 *.test.mjs（2200 行门禁见文件末）。
-import { test, tmpPluginDir, runTests, tests } from './self-test/harness.mjs'
+import { test, tmpPluginDir, tmpDir, runTests, tests } from './self-test/harness.mjs'
 import './self-test/scaffold.test.mjs'
 import './self-test/desktop.test.mjs'
 import './self-test/ghost.test.mjs'
@@ -324,22 +324,19 @@ test('双位数 prerelease 段按数值比较（rc.10 > rc.9，防字典序回�
 })
 
 test('listGuideVersions 对双位数 prerelease 排序正确', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-guidesort-'))
-  try {
-    for (const v of ['v0.2.1-rc.10', 'v0.2.1-rc.9', 'v0.2.1-rc.2']) {
-      // 每个版本目录都要有一个含 guide.md 的主题目录，空目录不算「覆盖到这一版」
-      fs.mkdirSync(path.join(dir, v, 'topic'), { recursive: true })
-      fs.writeFileSync(path.join(dir, v, 'topic', 'guide.md'), '# T\n')
-    }
-    const versions = listGuideVersions(dir)
-    assert.deepStrictEqual(
-      versions,
-      ['v0.2.1-rc.2', 'v0.2.1-rc.9', 'v0.2.1-rc.10'],
-      `rc.10 应排在 rc.9 之后: ${JSON.stringify(versions)}`
-    )
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+  const dir = tmpDir('fast-adapt-guidesort-')
+  for (const v of ['v0.2.1-rc.10', 'v0.2.1-rc.9', 'v0.2.1-rc.2']) {
+    // 每个版本目录都要有一个含 guide.md 的主题目录，空目录不算「覆盖到这一版」
+    fs.mkdirSync(path.join(dir, v, 'topic'), { recursive: true })
+    fs.writeFileSync(path.join(dir, v, 'topic', 'guide.md'), '# T\n')
   }
+  const versions = listGuideVersions(dir)
+  assert.deepStrictEqual(
+    versions,
+    ['v0.2.1-rc.2', 'v0.2.1-rc.9', 'v0.2.1-rc.10'],
+    `rc.10 应排在 rc.9 之后: ${JSON.stringify(versions)}`
+  )
+
 })
 
 test('识别 prerelease', () => {
@@ -394,7 +391,7 @@ process.stderr.write('\n[5] 端到端命中\n')
 const { scanPlugin } = await import('./code-scan.mjs')
 
 function makeFixture() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-fixture-'))
+  const dir = tmpDir('fast-adapt-fixture-')
   fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
   fs.writeFileSync(
     path.join(dir, 'src', 'index.ts'),
@@ -412,166 +409,148 @@ export async function apply(ctx) {
 
 test('端到端：注释不命中，真实代码命中', async () => {
   const dir = makeFixture()
-  try {
-    const guides = [
-      {
-        version: '0.2.1-alpha.2',
-        topic: 'plugin-install-over-installed',
-        title: 'Installing over an installed plugin package is refused',
-        change: 'pluginManager.installBundle(spec) now fails with error.code: already-installed.',
-        migration: '1. Call removeBundle(name) first, then installBundle(spec).\n2. Handle the already-installed code.',
-        anchors: { packages: ['@deepseek-ai/dsh-api-remotes/client'], members: ['installBundle', 'removeBundle'], codes: ['already-installed'] },
-      },
-    ]
-    const r = scanPlugin(dir, guides, { localVersion: '0.2.1-alpha.1', targetVersion: '0.2.1-alpha.2' })
-    const symbols = r.findings.map((f) => `${f.kind}:${f.symbol}`)
-    assert.ok(symbols.includes('package:@deepseek-ai/dsh-api-remotes/client'), `应命中包名: ${JSON.stringify(symbols)}`)
-    assert.ok(symbols.includes('member:installBundle'), '应命中成员')
-    assert.ok(symbols.includes('code:already-installed'), '应命中错误码')
-    assert.ok(!r.findings.some((f) => f.file.includes('comment')), '不应有来自注释的命中')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const guides = [
+    {
+      version: '0.2.1-alpha.2',
+      topic: 'plugin-install-over-installed',
+      title: 'Installing over an installed plugin package is refused',
+      change: 'pluginManager.installBundle(spec) now fails with error.code: already-installed.',
+      migration: '1. Call removeBundle(name) first, then installBundle(spec).\n2. Handle the already-installed code.',
+      anchors: { packages: ['@deepseek-ai/dsh-api-remotes/client'], members: ['installBundle', 'removeBundle'], codes: ['already-installed'] },
+    },
+  ]
+  const r = scanPlugin(dir, guides, { localVersion: '0.2.1-alpha.1', targetVersion: '0.2.1-alpha.2' })
+  const symbols = r.findings.map((f) => `${f.kind}:${f.symbol}`)
+  assert.ok(symbols.includes('package:@deepseek-ai/dsh-api-remotes/client'), `应命中包名: ${JSON.stringify(symbols)}`)
+  assert.ok(symbols.includes('member:installBundle'), '应命中成员')
+  assert.ok(symbols.includes('code:already-installed'), '应命中错误码')
+  assert.ok(!r.findings.some((f) => f.file.includes('comment')), '不应有来自注释的命中')
+
 })
 
 test('用了迁移目标（新符号）的插件不报命中', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-adapted-'))
-  try {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
-    fs.writeFileSync(
-      path.join(dir, 'src', 'index.ts'),
-      `import { startActivation } from '@deepseek-ai/dsh-subagents'
+  const dir = tmpDir('fast-adapt-adapted-')
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'src', 'index.ts'),
+    `import { startActivation } from '@deepseek-ai/dsh-subagents'
 
 export async function apply(ctx) {
   await ctx.subagents.startActivation({ id: 'x' })
 }
 `
-    )
-    const guides = [
-      {
-        version: '0.2.1-alpha.1',
-        topic: 'subagent-activations',
-        title: 't',
-        change: 'ctx.subagents.start() is removed.',
-        migration: '1. Replace ctx.subagents.start() with startActivation().',
-        anchors: {
-          packages: [],
-          members: ['ctx.subagents.start', 'startActivation'],
-          codes: [],
-          introduced: ['startActivation'],
-        },
+  )
+  const guides = [
+    {
+      version: '0.2.1-alpha.1',
+      topic: 'subagent-activations',
+      title: 't',
+      change: 'ctx.subagents.start() is removed.',
+      migration: '1. Replace ctx.subagents.start() with startActivation().',
+      anchors: {
+        packages: [],
+        members: ['ctx.subagents.start', 'startActivation'],
+        codes: [],
+        introduced: ['startActivation'],
       },
-    ]
-    const r = scanPlugin(dir, guides, { localVersion: '0.1.7-rc.2', targetVersion: '0.2.1-alpha.4' })
-    assert.strictEqual(r.findingCount, 0, `已适配的插件不该报命中: ${JSON.stringify(r.findings)}`)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+    },
+  ]
+  const r = scanPlugin(dir, guides, { localVersion: '0.1.7-rc.2', targetVersion: '0.2.1-alpha.4' })
+  assert.strictEqual(r.findingCount, 0, `已适配的插件不该报命中: ${JSON.stringify(r.findings)}`)
+
 })
 
 test('仍在用旧符号的插件要报命中', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-legacy-'))
-  try {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
-    fs.writeFileSync(
-      path.join(dir, 'src', 'index.ts'),
-      `export async function apply(ctx) {
+  const dir = tmpDir('fast-adapt-legacy-')
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'src', 'index.ts'),
+    `export async function apply(ctx) {
   await ctx.subagents.start({ id: 'x' })
 }
 `
-    )
-    const guides = [
-      {
-        version: '0.2.1-alpha.1',
-        topic: 'subagent-activations',
-        title: 't',
-        change: 'ctx.subagents.start() is removed.',
-        migration: '1. Replace ctx.subagents.start() with startActivation().',
-        anchors: {
-          packages: [],
-          members: ['ctx.subagents.start', 'startActivation'],
-          codes: [],
-          introduced: ['startActivation'],
-        },
+  )
+  const guides = [
+    {
+      version: '0.2.1-alpha.1',
+      topic: 'subagent-activations',
+      title: 't',
+      change: 'ctx.subagents.start() is removed.',
+      migration: '1. Replace ctx.subagents.start() with startActivation().',
+      anchors: {
+        packages: [],
+        members: ['ctx.subagents.start', 'startActivation'],
+        codes: [],
+        introduced: ['startActivation'],
       },
-    ]
-    const r = scanPlugin(dir, guides, { localVersion: '0.1.7-rc.2', targetVersion: '0.2.1-alpha.4' })
-    assert.ok(r.findingCount > 0, '仍在用旧符号应报命中')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+    },
+  ]
+  const r = scanPlugin(dir, guides, { localVersion: '0.1.7-rc.2', targetVersion: '0.2.1-alpha.4' })
+  assert.ok(r.findingCount > 0, '仍在用旧符号应报命中')
+
 })
 
 test('版本窗口外的 guide 被排除', () => {
   const dir = makeFixture()
-  try {
-    const guides = [
-      {
-        version: '0.1.6-alpha.1',
-        topic: 'old',
-        title: 'old',
-        change: 'installBundle changed.',
-        migration: '1. use installBundle.',
-        anchors: { packages: [], members: ['installBundle'], codes: [] },
-      },
-    ]
-    const r = scanPlugin(dir, guides, { localVersion: '0.2.1-alpha.1', targetVersion: '0.2.1-alpha.2' })
-    assert.strictEqual(r.findingCount, 0, '窗口外的 guide 不应产生命中')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const guides = [
+    {
+      version: '0.1.6-alpha.1',
+      topic: 'old',
+      title: 'old',
+      change: 'installBundle changed.',
+      migration: '1. use installBundle.',
+      anchors: { packages: [], members: ['installBundle'], codes: [] },
+    },
+  ]
+  const r = scanPlugin(dir, guides, { localVersion: '0.2.1-alpha.1', targetVersion: '0.2.1-alpha.2' })
+  assert.strictEqual(r.findingCount, 0, '窗口外的 guide 不应产生命中')
+
 })
 
 test('import 主包不命中已移除的兄弟包（防前缀误报回归）', () => {
   // 官方 39 个包名全以 @deepseek-ai/dsh 开头：旧的反向前缀匹配会把
   // import 主包的插件全部误报成 critical（2026-10-24 复现后收掉）
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-prefix-'))
-  try {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
-    fs.writeFileSync(
-      path.join(dir, 'src', 'index.ts'),
-      `import { ctx } from '@deepseek-ai/dsh'\nexport const apply = () => ctx.tools.register({ name: 'x' })\n`
-    )
-    const guides = [
-      {
-        version: '0.2.1-rc.3',
-        topic: 'x',
-        title: 't',
-        change: '@deepseek-ai/dsh-settings is removed.',
-        migration: '1. Remove @deepseek-ai/dsh-settings imports.',
-        anchors: { packages: ['@deepseek-ai/dsh-settings'], members: [], codes: [] },
-      },
-    ]
-    const r = scanPlugin(dir, guides)
-    assert.strictEqual(r.findingCount, 0, `import 主包不该命中兄弟包移除: ${JSON.stringify(r.findings)}`)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const dir = tmpDir('fast-adapt-prefix-')
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'src', 'index.ts'),
+    `import { ctx } from '@deepseek-ai/dsh'\nexport const apply = () => ctx.tools.register({ name: 'x' })\n`
+  )
+  const guides = [
+    {
+      version: '0.2.1-rc.3',
+      topic: 'x',
+      title: 't',
+      change: '@deepseek-ai/dsh-settings is removed.',
+      migration: '1. Remove @deepseek-ai/dsh-settings imports.',
+      anchors: { packages: ['@deepseek-ai/dsh-settings'], members: [], codes: [] },
+    },
+  ]
+  const r = scanPlugin(dir, guides)
+  assert.strictEqual(r.findingCount, 0, `import 主包不该命中兄弟包移除: ${JSON.stringify(r.findings)}`)
+
 })
 
 test('import 已移除包的子路径仍命中（保召回）', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-subpath-'))
-  try {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
-    fs.writeFileSync(
-      path.join(dir, 'src', 'index.ts'),
-      `import { legacy } from '@deepseek-ai/dsh-settings/lib/legacy'\nexport const apply = () => void legacy\n`
-    )
-    const guides = [
-      {
-        version: '0.2.1-rc.3',
-        topic: 'x',
-        title: 't',
-        change: '@deepseek-ai/dsh-settings is removed.',
-        migration: '1. Remove @deepseek-ai/dsh-settings imports.',
-        anchors: { packages: ['@deepseek-ai/dsh-settings'], members: [], codes: [] },
-      },
-    ]
-    const r = scanPlugin(dir, guides)
-    assert.ok(r.findings.some((f) => f.kind === 'package'), '子路径 import 仍应命中')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const dir = tmpDir('fast-adapt-subpath-')
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'src', 'index.ts'),
+    `import { legacy } from '@deepseek-ai/dsh-settings/lib/legacy'\nexport const apply = () => void legacy\n`
+  )
+  const guides = [
+    {
+      version: '0.2.1-rc.3',
+      topic: 'x',
+      title: 't',
+      change: '@deepseek-ai/dsh-settings is removed.',
+      migration: '1. Remove @deepseek-ai/dsh-settings imports.',
+      anchors: { packages: ['@deepseek-ai/dsh-settings'], members: [], codes: [] },
+    },
+  ]
+  const r = scanPlugin(dir, guides)
+  assert.ok(r.findings.some((f) => f.kind === 'package'), '子路径 import 仍应命中')
+
 })
 
 test('真实指南目录能列出版本（若本机有 clone）', () => {
@@ -1259,7 +1238,7 @@ test('run：离线全链编排产出统一报告并写日志；sanitize 脱敏�
 // 落盘的指南夹具：loadGuides 侧产出 guideFile/titleLine，findings 原样携带，
 // 每个结论都能回溯到官方原文位置。
 function makeGuideRoot() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-guides-'))
+  const root = tmpDir('fast-adapt-guides-')
   const dir = path.join(root, 'v0.2.1-alpha.2', 'topic-anchor-fixture', 'guide.md')
   fs.mkdirSync(path.dirname(dir), { recursive: true })
   fs.writeFileSync(
@@ -1301,7 +1280,7 @@ test('指南出处锚点：loadGuides 带文件与标题行号，findings 原样
 // <nm>/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-*，2026-10-27 实测教训是
 // 夹具曾把 dsh-tools 平铺在 <nm>/@deepseek-ai/ 下，恰好被旧判据命中而掩盖了 bug。
 function makeFakeHost() {
-  const nm = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-nm-'))
+  const nm = tmpDir('fast-adapt-nm-')
   const mk = (rel, content = '{}') => {
     const file = path.join(nm, rel)
     fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -1494,40 +1473,37 @@ test('guide-sync 盯梢退出码：upgrade-available→1（轮询信号），其
 
 test('sync-skill 提交命令建议：git 仓给只 add 同步路径的命令，非 git 目录返回 null', () => {
   const plain = tmpPluginDir('suggest-plain')
-  try {
-    assert.strictEqual(suggestCommitCommand({ srcRoot: SCRIPTS, destRoot: plain }), null, 'dest 非 git 仓应静默跳过')
-    assert.strictEqual(suggestCommitCommand({ srcRoot: plain, destRoot: plain }), null, 'src 非 git 仓应静默跳过')
+  assert.strictEqual(suggestCommitCommand({ srcRoot: SCRIPTS, destRoot: plain }), null, 'dest 非 git 仓应静默跳过')
+  assert.strictEqual(suggestCommitCommand({ srcRoot: plain, destRoot: plain }), null, 'src 非 git 仓应静默跳过')
 
-    const tool = tmpPluginDir('suggest-tool')
-    const mirror = tmpPluginDir('suggest-mirror')
-    fs.writeFileSync(path.join(tool, 'a.txt'), 'a')
-    fs.writeFileSync(path.join(mirror, 'b.txt'), 'b')
-    const gitInit = (dir) => execFileSync('git', ['init', '-q'], { cwd: dir, env: cleanGitEnv() })
-    gitInit(tool)
-    gitInit(mirror)
-    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', 'a.txt'], { cwd: tool, env: cleanGitEnv() })
-    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'init'], { cwd: tool, env: cleanGitEnv() })
-    const dest = path.join(mirror, 'skills', 'plugin-fast-adapt')
-    fs.mkdirSync(dest, { recursive: true })
+  const tool = tmpPluginDir('suggest-tool')
+  const mirror = tmpPluginDir('suggest-mirror')
+  fs.writeFileSync(path.join(tool, 'a.txt'), 'a')
+  fs.writeFileSync(path.join(mirror, 'b.txt'), 'b')
+  const gitInit = (dir) => execFileSync('git', ['init', '-q'], { cwd: dir, env: cleanGitEnv() })
+  gitInit(tool)
+  gitInit(mirror)
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', 'a.txt'], { cwd: tool, env: cleanGitEnv() })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'init'], { cwd: tool, env: cleanGitEnv() })
+  const dest = path.join(mirror, 'skills', 'plugin-fast-adapt')
+  fs.mkdirSync(dest, { recursive: true })
 
-    const cmd = suggestCommitCommand({ srcRoot: tool, destRoot: dest })
-    // 与生产同口径 canonical 化：Windows 上 JS 版 realpath 不展开 8.3 短名，
-    // 期望值若留在短形会与命令里的长名仓根错开
-    const realMirror = realPathCanon(mirror)
-    assert.ok(cmd, `两侧都是 git 仓应给出命令，实际 ${cmd}`)
-    // 分隔符归一后比对：Windows 上路径是反斜杠，断言只关心相对路径逻辑；
-    // 失败信息带实际命令，下一轮差异直接可见（2026-11-08 Windows CI 实录）
-    const norm = (s) => s.split('\\').join('/')
-    assert.ok(
-      norm(cmd).includes(`${norm(`git -C "${realMirror}"`)} add "skills/plugin-fast-adapt"`),
-      `add 路径应为 dest 相对仓根（realpath 后防 /var 软链前缀错位），实际 ${cmd}`,
-    )
-    assert.ok(/同步独立仓 [0-9a-f]{7,}/.test(cmd), 'commit 主题应带真源短 commit')
-    fs.rmSync(tool, { recursive: true, force: true })
-    fs.rmSync(mirror, { recursive: true, force: true })
-  } finally {
-    fs.rmSync(plain, { recursive: true, force: true })
-  }
+  const cmd = suggestCommitCommand({ srcRoot: tool, destRoot: dest })
+  // 与生产同口径 canonical 化：Windows 上 JS 版 realpath 不展开 8.3 短名，
+  // 期望值若留在短形会与命令里的长名仓根错开
+  const realMirror = realPathCanon(mirror)
+  assert.ok(cmd, `两侧都是 git 仓应给出命令，实际 ${cmd}`)
+  // 分隔符归一后比对：Windows 上路径是反斜杠，断言只关心相对路径逻辑；
+  // 失败信息带实际命令，下一轮差异直接可见（2026-11-08 Windows CI 实录）
+  const norm = (s) => s.split('\\').join('/')
+  assert.ok(
+    norm(cmd).includes(`${norm(`git -C "${realMirror}"`)} add "skills/plugin-fast-adapt"`),
+    `add 路径应为 dest 相对仓根（realpath 后防 /var 软链前缀错位），实际 ${cmd}`,
+  )
+  assert.ok(/同步独立仓 [0-9a-f]{7,}/.test(cmd), 'commit 主题应带真源短 commit')
+  fs.rmSync(tool, { recursive: true, force: true })
+  fs.rmSync(mirror, { recursive: true, force: true })
+
 })
 
 test('self-test 体积门禁：超 2200 行即红（触线时按节拆 scripts/self-test/，npm test 单命令零依赖不变）', () => {
@@ -2045,7 +2021,7 @@ test('overlayMountedNames / isDeliberateRosterInsert：insert 块命中，注释
 })
 
 function clientFixtureProfile({ bundlesList, overlayText, deps, weakDep } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cgraph-profile-'))
+  const dir = tmpDir('cgraph-profile-')
   fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true })
   const depManifests = {}
   for (const [name, client] of Object.entries(deps || {})) {
@@ -2071,7 +2047,7 @@ function clientFixtureProfile({ bundlesList, overlayText, deps, weakDep } = {}) 
 }
 
 test('collectRoster：宿主内置 / bundles 列名 / overlay insert 三种强证据，dep 无行证据算弱', () => {
-  const hostRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cgraph-host-'))
+  const hostRoot = tmpDir('cgraph-host-')
   const builtinDir = path.join(hostRoot, '@deepseek-ai', 'dsh-client-ui-settings')
   fs.mkdirSync(builtinDir, { recursive: true })
   fs.writeFileSync(path.join(builtinDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-settings', dsh: { client: { platform: 'web', inject: [] } } }))

@@ -16,7 +16,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from './harness.mjs'
+import { test, tmpDir } from './harness.mjs'
 
 const SCRIPTS = path.resolve(import.meta.dirname, '..')
 // self-test 自己不接开关；被 import 时不执行主流程，不在此列
@@ -26,7 +26,7 @@ const ENTRIES = fs
   .sort()
 
 function isolatedEnv() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-cli-'))
+  const dir = tmpDir('fast-adapt-cli-')
   // 运行日志与缓存都指到临时目录：门禁只验「没开始干活」，不能往真实用户状态里写
   return {
     cwd: dir,

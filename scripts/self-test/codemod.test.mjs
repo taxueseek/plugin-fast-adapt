@@ -83,68 +83,65 @@ test('fixTopLevelAwait：顶层缩进为 0 的 await 被安全封装，函数体
 
 test('planCodemods 与 applyCodemodPlan：端到端修补并安全备份', () => {
   const dir = tmpPluginDir('codemod-e2e')
-  try {
-    const pkg = {
-      name: 'broken-plugin',
-      version: '1.0.0',
-      dependencies: {
-        cordis: '^4.0.0',
-        'left-pad': '^1.0.0',
-      },
-    }
-    fs.mkdirSync(path.join(dir, 'lib'), { recursive: true })
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
-
-    const entryCode = [
-      'export const name = "broken-plugin"',
-      'export const inject = []',
-      'export const Config = {}',
-      'export function apply(ctx) {}',
-      'export function extraExport() {}',
-      'export default apply',
-    ].join('\n')
-    fs.writeFileSync(path.join(dir, 'lib', 'index.js'), entryCode)
-
-    // 1. 修补前扫描：必然命中 standards 违规
-    const beforeScan = scanStandards(dir, {
-      files: [{ file: 'lib/index.js', source: entryCode }],
-    })
-    assert.ok(beforeScan.findings.some((f) => f.rule === 'loader-entry-shape'), '修补前应命中 loader-entry-shape')
-
-    // 2. 生成计划
-    const plan = planCodemods(dir, {
-      files: [{ file: 'lib/index.js', source: entryCode }],
-      pkg,
-    })
-    assert.strictEqual(plan.hasChanges, true)
-    assert.strictEqual(plan.moves.length, 1, '应有 1 处 peerDependencies 迁移')
-    assert.strictEqual(plan.transforms.length, 2, '应有 2 处代码修补（export default 与 extraExport）')
-
-    // 3. 执行落盘并备份
-    const applyRes = applyCodemodPlan(dir, plan)
-    assert.strictEqual(applyRes.writtenFiles.length, 2)
-    assert.ok(fs.existsSync(applyRes.backupDir))
-    assert.ok(fs.existsSync(path.join(applyRes.backupDir, 'package.json')))
-    assert.ok(fs.existsSync(path.join(applyRes.backupDir, 'lib', 'index.js')))
-    // 三个自动修补入口共用 lib/backup.mjs 的统一形状
-    assert.deepStrictEqual(
-      [...applyRes.backupFiles].sort(),
-      ['lib/index.js', 'package.json'],
-      'backupFiles 应列出实际备份的相对路径',
-    )
-    assert.ok(applyRes.backupRel.startsWith('.pfa-backup/'), `backupRel 应是相对插件根的备份目录，实际 ${applyRes.backupRel}`)
-
-    // 4. 修补后重新扫描：应 100% 干净
-    const fixedCode = fs.readFileSync(path.join(dir, 'lib', 'index.js'), 'utf8')
-    const afterScan = scanStandards(dir, {
-      files: [{ file: 'lib/index.js', source: fixedCode }],
-    })
-    assert.strictEqual(
-      afterScan.findings.filter((f) => f.rule === 'loader-entry-shape').length,
-      0,
-      '修补后 loader-entry-shape 违规应彻底归零'
-    )
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+  const pkg = {
+    name: 'broken-plugin',
+    version: '1.0.0',
+    dependencies: {
+      cordis: '^4.0.0',
+      'left-pad': '^1.0.0',
+    },
   }
+  fs.mkdirSync(path.join(dir, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2))
+
+  const entryCode = [
+    'export const name = "broken-plugin"',
+    'export const inject = []',
+    'export const Config = {}',
+    'export function apply(ctx) {}',
+    'export function extraExport() {}',
+    'export default apply',
+  ].join('\n')
+  fs.writeFileSync(path.join(dir, 'lib', 'index.js'), entryCode)
+
+  // 1. 修补前扫描：必然命中 standards 违规
+  const beforeScan = scanStandards(dir, {
+    files: [{ file: 'lib/index.js', source: entryCode }],
+  })
+  assert.ok(beforeScan.findings.some((f) => f.rule === 'loader-entry-shape'), '修补前应命中 loader-entry-shape')
+
+  // 2. 生成计划
+  const plan = planCodemods(dir, {
+    files: [{ file: 'lib/index.js', source: entryCode }],
+    pkg,
+  })
+  assert.strictEqual(plan.hasChanges, true)
+  assert.strictEqual(plan.moves.length, 1, '应有 1 处 peerDependencies 迁移')
+  assert.strictEqual(plan.transforms.length, 2, '应有 2 处代码修补（export default 与 extraExport）')
+
+  // 3. 执行落盘并备份
+  const applyRes = applyCodemodPlan(dir, plan)
+  assert.strictEqual(applyRes.writtenFiles.length, 2)
+  assert.ok(fs.existsSync(applyRes.backupDir))
+  assert.ok(fs.existsSync(path.join(applyRes.backupDir, 'package.json')))
+  assert.ok(fs.existsSync(path.join(applyRes.backupDir, 'lib', 'index.js')))
+  // 三个自动修补入口共用 lib/backup.mjs 的统一形状
+  assert.deepStrictEqual(
+    [...applyRes.backupFiles].sort(),
+    ['lib/index.js', 'package.json'],
+    'backupFiles 应列出实际备份的相对路径',
+  )
+  assert.ok(applyRes.backupRel.startsWith('.pfa-backup/'), `backupRel 应是相对插件根的备份目录，实际 ${applyRes.backupRel}`)
+
+  // 4. 修补后重新扫描：应 100% 干净
+  const fixedCode = fs.readFileSync(path.join(dir, 'lib', 'index.js'), 'utf8')
+  const afterScan = scanStandards(dir, {
+    files: [{ file: 'lib/index.js', source: fixedCode }],
+  })
+  assert.strictEqual(
+    afterScan.findings.filter((f) => f.rule === 'loader-entry-shape').length,
+    0,
+    '修补后 loader-entry-shape 违规应彻底归零'
+  )
+
 })

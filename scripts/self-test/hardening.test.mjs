@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { test, tmpPluginDir } from './harness.mjs'
+import { test, tmpPluginDir, tmpDir } from './harness.mjs'
 import { readPackageJson, readPackageJsonStrict, probePackageJson, hasBom } from '../lib/package-json.mjs'
 import { cacheRoot, cacheSubdir } from '../lib/cache-root.mjs'
 import { NO_BACKUP, backupBeforeWrite, backupStamp, BACKUP_DIR_NAME } from '../lib/backup.mjs'
@@ -25,42 +25,33 @@ const SCRIPTS = path.resolve(import.meta.dirname, '..')
 
 test('package.json 读取：BOM 在宽松/严格/三态三条路径上都被剥掉', () => {
   const dir = tmpPluginDir('pkg-bom')
-  try {
-    const body = JSON.stringify({ name: 'bom-plugin', version: '1.2.3' })
-    fs.writeFileSync(path.join(dir, 'package.json'), '\uFEFF' + body)
+  const body = JSON.stringify({ name: 'bom-plugin', version: '1.2.3' })
+  fs.writeFileSync(path.join(dir, 'package.json'), '\uFEFF' + body)
 
-    assert.strictEqual(hasBom(path.join(dir, 'package.json')), true, 'BOM 应被识别为事实')
-    assert.strictEqual(readPackageJson(dir)?.version, '1.2.3', '宽松读应剥 BOM')
-    assert.strictEqual(readPackageJsonStrict(dir).version, '1.2.3', '严格读应剥 BOM')
+  assert.strictEqual(hasBom(path.join(dir, 'package.json')), true, 'BOM 应被识别为事实')
+  assert.strictEqual(readPackageJson(dir)?.version, '1.2.3', '宽松读应剥 BOM')
+  assert.strictEqual(readPackageJsonStrict(dir).version, '1.2.3', '严格读应剥 BOM')
 
-    const probe = probePackageJson(dir)
-    assert.strictEqual(probe.status, 'ok', '带 BOM 的合法 JSON 应判 ok 而不是 corrupt')
-    assert.strictEqual(probe.bom, true, '三态探测应把 BOM 作为事实报出')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const probe = probePackageJson(dir)
+  assert.strictEqual(probe.status, 'ok', '带 BOM 的合法 JSON 应判 ok 而不是 corrupt')
+  assert.strictEqual(probe.bom, true, '三态探测应把 BOM 作为事实报出')
+
 })
 
 test('package.json 读取：三态区分「没有」与「坏了」，严格读对坏文件抛错并点明 BOM', () => {
   const missing = tmpPluginDir('pkg-missing')
-  try {
-    assert.strictEqual(probePackageJson(missing).status, 'missing', '没有 package.json 是 missing 不是 corrupt')
-    assert.strictEqual(readPackageJson(missing), null, '宽松读对缺失返回 null')
-    assert.throws(() => readPackageJsonStrict(missing), /读不到/, '严格读对缺失应抛错')
-  } finally {
-    fs.rmSync(missing, { recursive: true, force: true })
-  }
+  assert.strictEqual(probePackageJson(missing).status, 'missing', '没有 package.json 是 missing 不是 corrupt')
+  assert.strictEqual(readPackageJson(missing), null, '宽松读对缺失返回 null')
+  assert.throws(() => readPackageJsonStrict(missing), /读不到/, '严格读对缺失应抛错')
+
 
   const broken = tmpPluginDir('pkg-broken')
-  try {
-    fs.writeFileSync(path.join(broken, 'package.json'), '\uFEFF{ not json')
-    const probe = probePackageJson(broken)
-    assert.strictEqual(probe.status, 'corrupt')
-    assert.strictEqual(probe.bom, true)
-    assert.throws(() => readPackageJsonStrict(broken), /UTF-8 BOM/, '坏文件且带 BOM 时错误信息要点明 BOM')
-  } finally {
-    fs.rmSync(broken, { recursive: true, force: true })
-  }
+  fs.writeFileSync(path.join(broken, 'package.json'), '\uFEFF{ not json')
+  const probe = probePackageJson(broken)
+  assert.strictEqual(probe.status, 'corrupt')
+  assert.strictEqual(probe.bom, true)
+  assert.throws(() => readPackageJsonStrict(broken), /UTF-8 BOM/, '坏文件且带 BOM 时错误信息要点明 BOM')
+
 })
 
 test('package.json 读取：全仓不再有裸 JSON.parse(fs.readFileSync(...package.json))', () => {
@@ -110,21 +101,18 @@ test('缓存根：自检进程已把 DSH_PFA_CACHE_DIR 指向临时目录，不�
 
 test('备份：三个自动修补入口共用同一形状，没改动时返回 NO_BACKUP 而不是 undefined', () => {
   const dir = tmpPluginDir('backup-shape')
-  try {
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'b', version: '1.0.0' }))
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'b', version: '1.0.0' }))
 
-    const res = backupBeforeWrite(dir, ['package.json', 'missing-file.js'])
-    assert.ok(res.backupDir.startsWith(dir), 'backupDir 应是绝对路径')
-    // backupRel 是报告字符串，统一 posix 分隔符（Windows 上也不出现反斜杠）
-    assert.strictEqual(res.backupRel, path.posix.join(BACKUP_DIR_NAME, path.basename(res.backupDir)))
-    assert.deepStrictEqual(res.backupFiles, ['package.json'], '不存在的源文件跳过，不报错也不进列表')
-    assert.ok(fs.existsSync(path.join(res.backupDir, 'package.json')))
+  const res = backupBeforeWrite(dir, ['package.json', 'missing-file.js'])
+  assert.ok(res.backupDir.startsWith(dir), 'backupDir 应是绝对路径')
+  // backupRel 是报告字符串，统一 posix 分隔符（Windows 上也不出现反斜杠）
+  assert.strictEqual(res.backupRel, path.posix.join(BACKUP_DIR_NAME, path.basename(res.backupDir)))
+  assert.deepStrictEqual(res.backupFiles, ['package.json'], '不存在的源文件跳过，不报错也不进列表')
+  assert.ok(fs.existsSync(path.join(res.backupDir, 'package.json')))
 
-    assert.deepStrictEqual({ ...NO_BACKUP }, { backupDir: '', backupFiles: [], backupRel: '' })
-    assert.ok(Object.isFrozen(NO_BACKUP), 'NO_BACKUP 应冻结，防止被就地改写')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  assert.deepStrictEqual({ ...NO_BACKUP }, { backupDir: '', backupFiles: [], backupRel: '' })
+  assert.ok(Object.isFrozen(NO_BACKUP), 'NO_BACKUP 应冻结，防止被就地改写')
+
 })
 
 test('脱敏：home 的 realpath 形态也被替换（macOS /private 前缀不泄漏）', async () => {
@@ -261,15 +249,12 @@ test('main 守卫整类收口：凡引用 process.argv[1] 的脚本必须过 rea
 
 test('main 守卫经软链调用不再静默 no-op（端到端：软链路径 --help 有输出）', () => {
   const fleetScript = path.resolve(import.meta.dirname, '..', 'fleet-sweep.mjs')
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pfa-symlink-guard-'))
-  try {
-    const link = path.join(base, 'fleet-sweep-link.mjs')
-    fs.symlinkSync(fleetScript, link, 'file')
-    const viaLink = execFileSync(process.execPath, [link, '--help'], { encoding: 'utf8' })
-    assert.ok(viaLink.includes('--json'), `软链路径调用应打印用法: ${JSON.stringify(viaLink.slice(0, 120))}`)
-    const viaReal = execFileSync(process.execPath, [fleetScript, '--help'], { encoding: 'utf8' })
-    assert.ok(viaReal.includes('--json'), '真实路径调用应打印用法')
-  } finally {
-    fs.rmSync(base, { recursive: true, force: true })
-  }
+  const base = tmpDir('pfa-symlink-guard-')
+  const link = path.join(base, 'fleet-sweep-link.mjs')
+  fs.symlinkSync(fleetScript, link, 'file')
+  const viaLink = execFileSync(process.execPath, [link, '--help'], { encoding: 'utf8' })
+  assert.ok(viaLink.includes('--json'), `软链路径调用应打印用法: ${JSON.stringify(viaLink.slice(0, 120))}`)
+  const viaReal = execFileSync(process.execPath, [fleetScript, '--help'], { encoding: 'utf8' })
+  assert.ok(viaReal.includes('--json'), '真实路径调用应打印用法')
+
 })

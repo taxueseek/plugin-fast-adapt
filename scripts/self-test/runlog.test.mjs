@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { test, trackTmpDir } from './harness.mjs'
+import { test, tmpDir as mkTmpDir } from './harness.mjs'
 import { writeRunLog, listRuns, getLatestSuccessfulRun, runKindOf, isFullRun, realLogRoots, RUN_KIND } from '../lib/runlog.mjs'
 import { correlateRuns, describeRunKind } from '../run-log.mjs'
 
@@ -36,9 +36,7 @@ function countRealIndex() {
 const REAL_INDEX_BEFORE = countRealIndex()
 
 function tmpDir(label) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `fast-adapt-runlog-${label}-`))
-  trackTmpDir(dir)
-  return dir
+  return mkTmpDir(`fast-adapt-runlog-${label}-`)
 }
 
 /** 一个最小插件目录（package.json + 入口）。 */

@@ -87,38 +87,32 @@ test('proc-env：残缺组下 git 子进程真的能跑通（实录形态回归�
   }
 
   const dir = tmpPluginDir('git-env')
-  try {
-    // 关键点：显式把「残缺组」交给 git，净化必须让这条命令活下来。
-    // 不净化时 git 在这里就 fatal（实录：error: missing config key GIT_CONFIG_KEY_0）。
-    const env = cleanGitEnv({ ...process.env, ...BROKEN })
-    execFileSync('git', ['init', '-q'], { cwd: dir, env })
-    fs.writeFileSync(`${dir}/a.txt`, 'x')
-    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '-A'], { cwd: dir, env })
-    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x'], { cwd: dir, env })
-    assert.strictEqual(execFileSync('git', ['status', '--porcelain'], { cwd: dir, env, encoding: 'utf8' }).trim(), '', '提交后工作树应干净')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  // 关键点：显式把「残缺组」交给 git，净化必须让这条命令活下来。
+  // 不净化时 git 在这里就 fatal（实录：error: missing config key GIT_CONFIG_KEY_0）。
+  const env = cleanGitEnv({ ...process.env, ...BROKEN })
+  execFileSync('git', ['init', '-q'], { cwd: dir, env })
+  fs.writeFileSync(`${dir}/a.txt`, 'x')
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '-A'], { cwd: dir, env })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x'], { cwd: dir, env })
+  assert.strictEqual(execFileSync('git', ['status', '--porcelain'], { cwd: dir, env, encoding: 'utf8' }).trim(), '', '提交后工作树应干净')
+
 })
 
 test('proc-env：removeDirSafely 对真实目录递归删、对文件与链接只删本身', () => {
   const base = tmpPluginDir('proc-env-rm')
-  try {
-    const realDir = path.join(base, 'real')
-    fs.mkdirSync(path.join(realDir, 'inner'), { recursive: true })
-    fs.writeFileSync(path.join(realDir, 'inner', 'x.txt'), 'x')
-    assert.deepStrictEqual(removeDirSafely(realDir), { removed: true, kind: 'dir' })
-    assert.strictEqual(fs.existsSync(realDir), false)
+  const realDir = path.join(base, 'real')
+  fs.mkdirSync(path.join(realDir, 'inner'), { recursive: true })
+  fs.writeFileSync(path.join(realDir, 'inner', 'x.txt'), 'x')
+  assert.deepStrictEqual(removeDirSafely(realDir), { removed: true, kind: 'dir' })
+  assert.strictEqual(fs.existsSync(realDir), false)
 
-    const file = path.join(base, 'a.txt')
-    fs.writeFileSync(file, 'a')
-    assert.deepStrictEqual(removeDirSafely(file), { removed: true, kind: 'file' })
+  const file = path.join(base, 'a.txt')
+  fs.writeFileSync(file, 'a')
+  assert.deepStrictEqual(removeDirSafely(file), { removed: true, kind: 'file' })
 
-    // 不存在的路径不报错、不伪造删除
-    assert.deepStrictEqual(removeDirSafely(path.join(base, 'nope')), { removed: false, kind: 'absent' })
-  } finally {
-    fs.rmSync(base, { recursive: true, force: true })
-  }
+  // 不存在的路径不报错、不伪造删除
+  assert.deepStrictEqual(removeDirSafely(path.join(base, 'nope')), { removed: false, kind: 'absent' })
+
 })
 
 test('proc-env：removeDirSafely 删链接时绝不跟随进入目标（常设规则锚点）', () => {
@@ -127,21 +121,18 @@ test('proc-env：removeDirSafely 删链接时绝不跟随进入目标（常设�
     return
   }
   const base = tmpPluginDir('proc-env-link')
-  try {
-    const target = path.join(base, 'target')
-    fs.mkdirSync(target, { recursive: true })
-    fs.writeFileSync(path.join(target, 'keep.txt'), 'keep')
-    const link = path.join(base, 'link')
-    fs.symlinkSync(target, link, 'dir')
+  const target = path.join(base, 'target')
+  fs.mkdirSync(target, { recursive: true })
+  fs.writeFileSync(path.join(target, 'keep.txt'), 'keep')
+  const link = path.join(base, 'link')
+  fs.symlinkSync(target, link, 'dir')
 
-    const result = removeDirSafely(link)
-    assert.strictEqual(result.kind, 'symlink', '链接要按链接处理，不按目录递归删')
-    assert.strictEqual(result.removed, true)
-    assert.strictEqual(fs.existsSync(link), false, '链接本身应被删掉')
-    assert.strictEqual(fs.existsSync(path.join(target, 'keep.txt')), true, '链接目标的内容一个字节都不能少')
-  } finally {
-    fs.rmSync(base, { recursive: true, force: true })
-  }
+  const result = removeDirSafely(link)
+  assert.strictEqual(result.kind, 'symlink', '链接要按链接处理，不按目录递归删')
+  assert.strictEqual(result.removed, true)
+  assert.strictEqual(fs.existsSync(link), false, '链接本身应被删掉')
+  assert.strictEqual(fs.existsSync(path.join(target, 'keep.txt')), true, '链接目标的内容一个字节都不能少')
+
 })
 
 test('适配：技能引用的上游权威来源都在稀疏面里（防文档里的出处变成死链）', async () => {
@@ -154,11 +145,8 @@ test('适配：技能引用的上游权威来源都在稀疏面里（防文档�
   assert.strictEqual(verifyAuthoritySource(null, 'docs/upgrade-guide').present, false)
   assert.strictEqual(verifyAuthoritySource('/nonexistent-root-xyz', 'docs/upgrade-guide').present, false)
   const dir = tmpPluginDir('authority-source')
-  try {
-    fs.mkdirSync(path.join(dir, 'docs', 'upgrade-guide'), { recursive: true })
-    assert.strictEqual(verifyAuthoritySource(dir, 'docs/upgrade-guide').present, true)
-    assert.strictEqual(verifyAuthoritySource(dir, 'docs/defensive-patterns').present, false)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  fs.mkdirSync(path.join(dir, 'docs', 'upgrade-guide'), { recursive: true })
+  assert.strictEqual(verifyAuthoritySource(dir, 'docs/upgrade-guide').present, true)
+  assert.strictEqual(verifyAuthoritySource(dir, 'docs/defensive-patterns').present, false)
+
 })

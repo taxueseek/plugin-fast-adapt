@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from './harness.mjs'
+import { test, tmpDir } from './harness.mjs'
 import { diagnoseLogs, parseInactiveEntries, parseSkippedBundles, sliceLatestBoot } from '../log-doctor.mjs'
 import { correlateRuns } from '../run-log.mjs'
 import { inspectPluginItem } from '../fleet-sweep.mjs'
@@ -28,7 +28,7 @@ import { writeRunLog, RUN_KIND } from '../lib/runlog.mjs'
 import { CORRELATE_VERDICT, HEALTH_STATUS, LIFECYCLE_STATE, LOG_DOCTOR_VERDICT } from '../lib/run-states.mjs'
 
 function mkTmp(tag) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `pfa-030-${tag}-`))
+  return tmpDir(`pfa-030-${tag}-`)
 }
 
 const SAMPLE_SKIP_LINE =

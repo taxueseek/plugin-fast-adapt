@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { test, tmpPluginDir, trackTmpDir } from './harness.mjs'
+import { test, tmpPluginDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { runQuickSmoke, SLOW_APPLY_MS } from '../quick-smoke.mjs'
 import { analyzePlugin } from '../lib/engine.mjs'
@@ -14,7 +14,6 @@ import { inspectPlugin } from '../fleet-sweep.mjs'
 
 function makePlugin(name, { pkg, files = {} }) {
   const dir = tmpPluginDir(name)
-  trackTmpDir(dir)
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2), 'utf8')
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(dir, rel)

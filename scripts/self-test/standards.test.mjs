@@ -192,19 +192,16 @@ test('planPeerFix：原对象不被改动（纯函数）', () => {
 
 test('standards-scan：包面只有构建产物时回退到源码根，不因零文件冒充干净', async () => {
   const dir = tmpPluginDir('standards-graph')
-  try {
-    fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 't', version: '1.0.0', main: './lib/index.js' }))
-    fs.writeFileSync(path.join(dir, 'src', 'index.ts'), 'export function apply() {}\nawait nope()\n')
-    const { readLoadedModuleGraph } = await import('../standards-scan.mjs')
-    const graph = readLoadedModuleGraph(dir, JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')))
-    assert.ok(graph.files.length >= 1, '有源码时走源码面')
-    assert.ok(graph.files.some((f) => f.file === 'src/index.ts'))
-    const hits = scanStandards(dir, { files: graph.files }).findings
-    assert.strictEqual(hits.filter((f) => f.rule === 'top-level-await').length, 1)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 't', version: '1.0.0', main: './lib/index.js' }))
+  fs.writeFileSync(path.join(dir, 'src', 'index.ts'), 'export function apply() {}\nawait nope()\n')
+  const { readLoadedModuleGraph } = await import('../standards-scan.mjs')
+  const graph = readLoadedModuleGraph(dir, JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')))
+  assert.ok(graph.files.length >= 1, '有源码时走源码面')
+  assert.ok(graph.files.some((f) => f.file === 'src/index.ts'))
+  const hits = scanStandards(dir, { files: graph.files }).findings
+  assert.strictEqual(hits.filter((f) => f.rule === 'top-level-await').length, 1)
+
 })
 
 test('规则 lifecycle-unpaired-resource：不受管监听与定时器未清理要报警，受管与闭环不误报', () => {

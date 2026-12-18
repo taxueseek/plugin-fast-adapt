@@ -15,25 +15,47 @@ export function test(name, fn) {
   tests.push({ name, fn })
 }
 
-export function tmpPluginDir(name) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `fast-adapt-${name}-`))
-}
-
-// 脚手架用例的临时产物用完即删（os.tmpdir 只存可再生文件，不留唯一副本）
+// 临时目录一律登记，结束统一清；用例里不要再写 try/finally + rmSync。
+// 登记是默认动作而不是可选项：早先只有脚手架用例手工登记，其余 200 多个目录
+// 靠用例自己记得删，漏一个就在 os.tmpdir 里留一个，跑一次自检泄漏 169 个。
 export const tmpDirs = []
 
 export function trackTmpDir(dir) {
   tmpDirs.push(dir)
+  return dir
+}
+
+// prefix 传完整前缀（含结尾连字符），目录名与改造前逐字一致。
+export function tmpDir(prefix) {
+  return trackTmpDir(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
+}
+
+export function tmpPluginDir(name) {
+  return tmpDir(`fast-adapt-${name}-`)
+}
+
+// 一次写一棵树：父目录自动补齐，用例只描述「相对路径 → 内容」。
+export function writeTree(files, name = 'tree') {
+  const dir = tmpPluginDir(name)
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel)
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    fs.writeFileSync(abs, content)
+  }
+  return dir
 }
 
 const FINAL_GUARD_RE = /整套自检没有往用户真实台账写入/
 const SHARD_MARKER = '__SHARD_SUMMARY__'
 
 function cleanupTmpDirs() {
-  for (const dir of tmpDirs) {
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+  while (tmpDirs.length) {
+    try { fs.rmSync(tmpDirs.pop(), { recursive: true, force: true }) } catch {}
   }
 }
+
+// 分片进程被杀死时也要清干净，否则残留目录没人回收。
+process.on('exit', cleanupTmpDirs)
 
 async function runSlice(slice, { emitMarker = false } = {}) {
   let passed = 0

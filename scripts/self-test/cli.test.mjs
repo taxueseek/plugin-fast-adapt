@@ -100,13 +100,10 @@ test('cli：真实子进程跑 --help 与 --version 输出版本号与全部子�
 
 test('P0：log-doctor 兼容新版 Cordis service is not injected 报错文案', () => {
   const dir = tmpPluginDir('log-cordis-v2')
-  try {
-    fs.writeFileSync(path.join(dir, 'dsh-startup.log'), 'Error: service "sessions" is not injected\n', 'utf8')
-    const res = diagnoseLogs({ logsDir: dir, crashDir: path.join(dir, 'none') })
-    assert.ok(res.runs[0]?.signals?.some((s) => s.id === 'undeclared-inject'), '应命中 undeclared-inject 信号')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  fs.writeFileSync(path.join(dir, 'dsh-startup.log'), 'Error: service "sessions" is not injected\n', 'utf8')
+  const res = diagnoseLogs({ logsDir: dir, crashDir: path.join(dir, 'none') })
+  assert.ok(res.runs[0]?.signals?.some((s) => s.id === 'undeclared-inject'), '应命中 undeclared-inject 信号')
+
 })
 
 test('P0：env-doctor SERVICE_SIGNATURES 覆盖 0.2.3-alpha.4 sessions 服务静默悬空检测', () => {

@@ -7,7 +7,7 @@ import assert from 'node:assert'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { test, tmpPluginDir } from './harness.mjs'
+import { test, tmpPluginDir, writeTree as writeTreeIn } from './harness.mjs'
 import {
   parseEtimeSeconds,
   judgeGhostHost,
@@ -100,44 +100,30 @@ test('只认 CLI 宿主主进程：renderer 与插件名不冒充', () => {
 
 test('磁盘变更时间：npm 布局读目录时间，位置不存在返回 null', () => {
   const dir = tmpPluginDir('ghostdisk')
-  try {
-    fs.mkdirSync(path.join(dir, '@deepseek-ai', 'dsh'), { recursive: true })
-    fs.writeFileSync(path.join(dir, '@deepseek-ai', 'dsh', 'package.json'), '{"name":"x"}')
-    const info = probeDiskChangeTime({ version: '1.0.0', location: path.join(dir, '@deepseek-ai', 'dsh'), source: 'node_modules' })
-    assert.ok(Number.isFinite(info.diskTimeMs), '应读到有限的时间戳')
-    assert.ok(info.source, '应标明时间来源')
-    const missing = probeDiskChangeTime({ version: '1.0.0', location: path.join(dir, 'nope'), source: 'node_modules' })
-    assert.strictEqual(missing.diskTimeMs, null)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  fs.mkdirSync(path.join(dir, '@deepseek-ai', 'dsh'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '@deepseek-ai', 'dsh', 'package.json'), '{"name":"x"}')
+  const info = probeDiskChangeTime({ version: '1.0.0', location: path.join(dir, '@deepseek-ai', 'dsh'), source: 'node_modules' })
+  assert.ok(Number.isFinite(info.diskTimeMs), '应读到有限的时间戳')
+  assert.ok(info.source, '应标明时间来源')
+  const missing = probeDiskChangeTime({ version: '1.0.0', location: path.join(dir, 'nope'), source: 'node_modules' })
+  assert.strictEqual(missing.diskTimeMs, null)
+
 })
 
 test('只把真正的 harness 源码检出当 git 来源，外层主目录仓不算', () => {
   const dir = tmpPluginDir('harness-check')
-  try {
-    assert.strictEqual(isHarnessCheckout(os.homedir()), false)
-    assert.strictEqual(isHarnessCheckout(dir), false)
-    fs.mkdirSync(path.join(dir, 'packages'))
-    assert.strictEqual(isHarnessCheckout(dir), false, '只有 packages 目录不够')
-    fs.writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), 'packages: []\n')
-    assert.strictEqual(isHarnessCheckout(dir), true)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  assert.strictEqual(isHarnessCheckout(os.homedir()), false)
+  assert.strictEqual(isHarnessCheckout(dir), false)
+  fs.mkdirSync(path.join(dir, 'packages'))
+  assert.strictEqual(isHarnessCheckout(dir), false, '只有 packages 目录不够')
+  fs.writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), 'packages: []\n')
+  assert.strictEqual(isHarnessCheckout(dir), true)
+
 })
 
 // ── tsconfig 假绿 ───────────────────────────────────────────────────────────
 
-function writeTree(files) {
-  const dir = tmpPluginDir('falsegreen')
-  for (const [rel, content] of Object.entries(files)) {
-    const abs = path.join(dir, rel)
-    fs.mkdirSync(path.dirname(abs), { recursive: true })
-    fs.writeFileSync(abs, content)
-  }
-  return dir
-}
+const writeTree = (files) => writeTreeIn(files, 'falsegreen')
 
 test('JSONC：注释与尾逗号能解析，字符串里的 // 不当注释', () => {
   const parsed = parseJsonc('{\n // 行注释\n "url": "https://example.com/x",\n /* 块注释 */\n "a": 1,\n}\n')
@@ -151,15 +137,12 @@ test('tsconfig 假绿：paths 指向不存在的宿主 checkout → high（M1）
       compilerOptions: { paths: { '@dsh/*': ['../missing-harness/packages/*'] } },
     }),
   })
-  try {
-    const result = checkTsconfigFalseGreen(dir)
-    assert.strictEqual(result.count, 1)
-    assert.strictEqual(result.findings[0].severity, 'high')
-    assert.strictEqual(result.findings[0].alias, '@dsh/*')
-    assert.match(result.findings[0].message, /静默回落/)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const result = checkTsconfigFalseGreen(dir)
+  assert.strictEqual(result.count, 1)
+  assert.strictEqual(result.findings[0].severity, 'high')
+  assert.strictEqual(result.findings[0].alias, '@dsh/*')
+  assert.match(result.findings[0].message, /静默回落/)
+
 })
 
 test('tsconfig 假绿：目标存在就不报', () => {
@@ -167,11 +150,8 @@ test('tsconfig 假绿：目标存在就不报', () => {
     'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }),
     'src/index.ts': 'export {}\n',
   })
-  try {
-    assert.strictEqual(checkTsconfigFalseGreen(dir).count, 0)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  assert.strictEqual(checkTsconfigFalseGreen(dir).count, 0)
+
 })
 
 test('tsconfig 假绿：extends 继承的 paths 也查', () => {
@@ -179,26 +159,20 @@ test('tsconfig 假绿：extends 继承的 paths 也查', () => {
     'tsconfig.base.json': JSON.stringify({ compilerOptions: { paths: { '@host/*': ['../gone/*'] } } }),
     'tsconfig.json': JSON.stringify({ extends: './tsconfig.base.json' }),
   })
-  try {
-    const result = checkTsconfigFalseGreen(dir)
-    assert.strictEqual(result.count, 1)
-    assert.strictEqual(result.findings[0].alias, '@host/*')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const result = checkTsconfigFalseGreen(dir)
+  assert.strictEqual(result.count, 1)
+  assert.strictEqual(result.findings[0].alias, '@host/*')
+
 })
 
 test('tsconfig 假绿：非宿主 alias 指向缺失目录 → medium，不冒充宿主问题', () => {
   const dir = writeTree({
     'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@app/*': ['./nope/*'] } } }),
   })
-  try {
-    const result = checkTsconfigFalseGreen(dir)
-    assert.strictEqual(result.count, 1)
-    assert.strictEqual(result.findings[0].severity, 'medium')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  const result = checkTsconfigFalseGreen(dir)
+  assert.strictEqual(result.count, 1)
+  assert.strictEqual(result.findings[0].severity, 'medium')
+
 })
 
 test('tsconfig 假绿：无扩展名的文件别名能识别 .d.ts', () => {
@@ -206,9 +180,6 @@ test('tsconfig 假绿：无扩展名的文件别名能识别 .d.ts', () => {
     'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@types': ['./types'] } } }),
     'types.d.ts': 'export {}\n',
   })
-  try {
-    assert.strictEqual(checkTsconfigFalseGreen(dir).count, 0)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
+  assert.strictEqual(checkTsconfigFalseGreen(dir).count, 0)
+
 })

@@ -8,7 +8,7 @@
 import assert from 'node:assert'
 import fs from 'node:fs'
 import path from 'node:path'
-import { test, tmpPluginDir, trackTmpDir } from './harness.mjs'
+import { test, tmpPluginDir } from './harness.mjs'
 import { parsePatchEntries, probeEnvironment } from '../env-doctor.mjs'
 import { runQuickSmoke } from '../quick-smoke.mjs'
 import { scaffoldPlugin, projectNames, detectHarnessVersion, UsageError } from '../scaffold.mjs'
@@ -22,7 +22,6 @@ import { resolveHostModules, verifyWithHostModules } from '../lib/host-modules.m
 
 async function scaffoldTo(name, options) {
   const dir = tmpPluginDir(`scaffold-${name}`)
-  trackTmpDir(dir)
   return scaffoldPlugin({ outDir: dir, harnessVersion: '0.2.1-rc.3', ...options })
 }
 
@@ -129,7 +128,6 @@ test('scaffold：命名投影符合官方语法与 collision-resistant 规则', 
 
 test('scaffold：非法输入拒绝且不落盘', async () => {
   const dir = tmpPluginDir('scaffold-reject')
-  trackTmpDir(dir)
   for (const bad of [{ coordinate: 'Alice/tool' }, { coordinate: 'no-slash' }, { coordinate: 'a/b/c' }, { coordinate: 'taxueseek/demo-tool', form: 'widget' }]) {
     await assert.rejects(
       () => scaffoldPlugin({ outDir: dir, harnessVersion: '0.0.0', ...bad }),
@@ -142,7 +140,6 @@ test('scaffold：非法输入拒绝且不落盘', async () => {
 
 test('scaffold：目标目录非空时拒绝覆盖', async () => {
   const dir = tmpPluginDir('scaffold-occupied')
-  trackTmpDir(dir)
   fs.writeFileSync(path.join(dir, 'user-file.txt'), 'keep')
   await assert.rejects(
     () => scaffoldPlugin({ coordinate: 'taxueseek/demo-tool', form: 'tool', outDir: dir, harnessVersion: '0.0.0' }),
@@ -218,7 +215,6 @@ test('write-gate：critical 命中（import 已移除包）拦截硬门禁', asy
   )
   // 假指南根：<guideRoot>/v<version>/<topic>/guide.md，锚点写已移除包
   const guideRoot = tmpPluginDir('gate-guides')
-  trackTmpDir(guideRoot)
   const guideDir = path.join(guideRoot, 'v0.2.1-rc.3', 'package-removal')
   fs.mkdirSync(guideDir, { recursive: true })
   fs.writeFileSync(
