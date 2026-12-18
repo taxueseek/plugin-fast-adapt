@@ -68,6 +68,9 @@ export function runNpmScriptAsync(pluginRoot, scriptName, { timeout } = {}) {
       if (done) return
       const combined = out || errOut
       if (code === 0) finish({ status: TYPECHECK_STATUS.OK, script: scriptName, runner, durationMs: Date.now() - started, tail: out.split('\n').slice(-8).join('\n') })
+      // Windows 上 spawn 走 shell:true，找不到 runner 时不出 error 事件，而是 close 非零（cmd 9009）：
+      // 这一支也按「工具链缺失 → skipped」判，与同步版和 POSIX 的 error 分支同契约（2026-12-19 Windows CI 实录）
+      else if (toolchainMissing(runner)) finish({ status: TYPECHECK_STATUS.SKIPPED, script: scriptName, runner, durationMs: Date.now() - started, tail: String(combined || '').split('\n').slice(-12).join('\n'), reason: `${runner} 不在 PATH，${scriptName} 无法执行`, hint: `本机找不到 ${runner} 可执行文件——这是环境缺件，不是插件构建失败。把 ${runner} 的 bin 目录加进 PATH（或改用 npm：删掉 pnpm-lock.yaml 后重跑）再验构建。` })
       else finish({ status: TYPECHECK_STATUS.FAIL, script: scriptName, runner, durationMs: Date.now() - started, tail: String(combined || '').split('\n').slice(-12).join('\n'), hint: `${scriptName} 红说明插件当前连语法或编译都过不了——适配前先修构建。` })
     })
   })
