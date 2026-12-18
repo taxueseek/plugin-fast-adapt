@@ -30,12 +30,15 @@ node scripts/run.mjs <插件目录> [--compact] [--check-upstream] [--target <�
 node scripts/fleet-sweep.mjs [--installed|--workspace] [--dedupe] [--pr-ready] [--json]
 node scripts/run-log.mjs doctor          # 装了没生效/报错第一站：运行日志 × 宿主日志交叉核对
 node scripts/types-diff.mjs --from <旧> --to <新> [--synth|--json]   # 宿主类型签名差分与虚拟指南合成
+node scripts/seams.mjs <包名或符号>              # 指南 × 接缝表 × 宿主索引三源查询
+node scripts/seams.mjs --diff <旧版本> <新版本>   # 两个版本的宿主符号索引差分（增删与命中面变化）
 node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 ```
 
 - **退出码**：`0` 干净；`2` 有 critical/high 命中、typecheck/单测/真冷启动失败，或 `--strict` 下扫描未覆盖到目标版本。
 - **共享内核**：`run.mjs`、`fleet-sweep.mjs`、`write-gate.mjs` 与原生插件工具统一走 `scripts/lib/engine.mjs`；`run.mjs` 默认产出 `fixPlan`（dry-run），客户端插件（声明 `dsh.client`）自动附带 `cuaVerifyPlan`，`--fix --apply` 才先备份再落盘。
 - **零等待缓存**：ASAR 头表、桌面宿主能力、宿主签名快照与三元版本账本（Plugin × Host × Skill）均自动缓存；内容指纹（递归路径 + mtime + size）失效，源码未变且三元版本一致时 `run.mjs` 毫秒级直通；指南解析本地快照优先，网络失败不阻断显式目标扫描。
+- **宿主符号索引**：每个宿主版本一份（`host-index/v<版本>.json.gz`），`seams.mjs` 查符号只读索引，命中给文件与行号证据；换宿主版本时重建一次，之后查询毫秒级。索引覆盖整个搜索范围，不再有「扫到 300 个文件就收工」的假阴性；超 2MB 文件不进索引，跳过数量在输出里披露。
 
 ## 原生插件形态
 
@@ -56,7 +59,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 参考文档：`references/user-guide.md`、`references/legacy-migration-sop.md`、`references/heuristics.md`、`references/incident-ledger.md`、`references/ci-snippet.md`。
 
 ```sh
-npm test              # 391 项断言（零网络、零外部依赖）
+npm test              # 400 项断言（零网络、零外部依赖）
 npm run docs:sync     # 同步断言数到文档
 ```
 
@@ -75,7 +78,7 @@ npm run docs:sync     # 同步断言数到文档
 | `codemod.mjs` | 确定性代码与包面修补（默认 dry-run，`--apply` 先备份后落盘） |
 | `types-diff.mjs` | 宿主 `.d.ts` 与导出面差分及虚拟指南合成 |
 | `fix-peer-deps.mjs` | 批量将宿主核心包从 dependencies 挪入 peerDependencies（默认 dry-run） |
-| `seams.mjs` | 包名与 API 符号的指南 × 接缝表 × 宿主实测双源查询 |
+| `seams.mjs` | 包名与 API 符号的指南 × 接缝表 × 宿主索引三源查询，`--diff` 给两个版本的符号差分 |
 | `quick-smoke.mjs` | 纯内存 Cordis 冒烟，按真契约拦截未声明 inject |
 | `plugin-audit.mjs` | 五维架构体检（性能/弹性/预算/生命周期/常设规则）与 peer/compat 建议 |
 | `log-doctor.mjs` | 解析 `~/.dsh/logs/` 宿主日志与桌面 APP 崩溃报告 |

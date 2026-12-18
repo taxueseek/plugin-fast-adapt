@@ -575,7 +575,7 @@ export async function runPluginCheck(pluginDir, options = {}) {
   if (report.guides?.frozen) verdictLines.push('⚠ 本轮指南来自发版 tag 冻结快照')
   const emptyCorridor = windowLocal && windowTarget && compareVersions(windowLocal, windowTarget) === 0
   if (report.scan?.skipped) verdictLines.push(`⚠ 本轮没有扫描代码（${String(report.scan.reason).slice(0, 160)}）——退出码 0 不代表干净`)
-  else if (coverage && !coverage.complete) verdictLines.push(`⚠ 官方指南只覆盖到 ${coverage.coveredUpTo || '无'}，不能当查干净`)
+  else if (coverage && !coverage.complete) verdictLines.push(`⚠ 官方指南只覆盖到 ${coverage.coveredUpTo || '无'}，不能当查干净；宿主事实用 node scripts/seams.mjs <符号> 查（按宿主版本建索引，不依赖指南）`)
   else if (report.scan?.guidesConsidered === 0 && !emptyCorridor) verdictLines.push('⚠ 本轮指南覆盖 0 条变更，不等于查干净')
   if (criticalOrHigh > 0) verdictLines.push(`⚠ critical/high 命中 ${criticalOrHigh} 个位置${criticalOrHighEntries > criticalOrHigh ? `（指南级 ${criticalOrHighEntries} 条）` : ''}`)
   else if (report.scan?.findingCount != null) verdictLines.push(`扫描命中 ${report.scan.findingCount} 处（无 critical/high）`)

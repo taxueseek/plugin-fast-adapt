@@ -10,6 +10,7 @@ import { syncGuides } from './guide-sync.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
 import { packageOnHost, symbolSearchRoots } from './lib/host-scope.mjs'
 import { cacheRoot } from './lib/cache-root.mjs'
+import { ensureHostIndex, querySymbol, loadHostIndex, diffHostIndexes } from './lib/host-index.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 
 export function resolveGuideRoot({ explicit = null, hostVersion = null } = {}) {
@@ -44,27 +45,26 @@ export function searchGuideEvidence(guides, query) {
   return out.sort((a, b) => compareVersions(b.version, a.version))
 }
 
-function checkSymbolOnHost(query, hostInfo) {
+/**
+ * 宿主符号查询：查索引，不再边走边扫。
+ * 旧实现扫到 300 个文件就收工，把「没扫到」报成「不存在」——2026-12-18 实测
+ * defineTool 命中上百个文件却报 text-absent。索引构建失败时报 unknown，不报 absent。
+ */
+function checkSymbolOnHost(query, hostInfo, { persist = false } = {}) {
   const roots = symbolSearchRoots(hostInfo)
   if (!roots.length) return { kind: 'symbol', status: SYMBOL_TEXT_PRESENCE.UNKNOWN, checkedWhere: null }
-  const re = new RegExp(`\\b${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`)
-  let files = 0, hits = 0
-  const walk = (dir, d) => {
-    if (d > 4 || files > 300 || hits > 20) return
-    let entries
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
-    for (const e of entries) {
-      if (files > 300 || hits > 20) return
-      const full = path.join(dir, e.name)
-      if (e.isDirectory()) { if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(full, d + 1) }
-      else if (/\.(js|mjs|cjs|json)$/.test(e.name)) {
-        files++
-        try { if (fs.statSync(full).size <= 2 * 1024 * 1024 && re.test(fs.readFileSync(full, 'utf8'))) hits++ } catch {}
-      }
-    }
+  let ensured
+  try { ensured = ensureHostIndex({ roots, version: hostInfo.version, persist }) } catch (err) {
+    return { kind: 'symbol', status: SYMBOL_TEXT_PRESENCE.UNKNOWN, checkedWhere: roots.join(', '), reason: `宿主符号索引不可用：${err.message}`, caveat: '索引没建成，宿主侧未取证——不能当「不存在」' }
   }
-  for (const r of roots) walk(r, 0)
-  return { kind: 'symbol', status: hits > 0 ? SYMBOL_TEXT_PRESENCE.TEXT_PRESENT : SYMBOL_TEXT_PRESENCE.TEXT_ABSENT, filesScanned: files, checkedWhere: roots.join(', '), caveat: '文本命中是弱证据' }
+  const hit = querySymbol(ensured.index, query)
+  return {
+    kind: 'symbol', status: hit.status, filesScanned: hit.filesScanned, hitFiles: hit.hitFiles,
+    evidence: hit.evidence, mode: hit.mode,
+    index: { version: ensured.index.version, source: ensured.source, builtAt: ensured.index.builtAt, symbolCount: hit.symbolCount, skippedFiles: hit.skippedFiles },
+    checkedWhere: roots.join(', '),
+    caveat: `文本命中是弱证据；零命中只说明这 ${hit.filesScanned} 个文件里没有该标识符${hit.skippedFiles ? `，另有 ${hit.skippedFiles} 个超 2MB 文件不在索引里` : ''}`,
+  }
 }
 
 export function findDocsRoot(guideRoot) {
@@ -123,11 +123,11 @@ function synthesize(query, ge, he, seam, ev) {
   if (he?.status === 'present') return { verdict: 'host-present-no-guide-record', text: '宿主里有这个包，指南走廊未提及——升级窗口扫一遍 code-scan 更稳' }
   if (he?.status === 'absent') return { verdict: 'host-absent-no-guide-record', text: '宿主里没有这个包，指南也未提及——本来就不存在，或名字拼写有误' }
   if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_PRESENT) return { verdict: 'text-present-no-guide-record', text: '宿主源码有该词（弱证据），指南未提及——未提及不代表 API 不存在' }
-  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT) return { verdict: 'no-record', text: '双源均无记录——指南未提及不是「API 不存在」的证据' }
+  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT) return { verdict: 'no-record', text: `宿主全范围索引零命中${he.filesScanned ? `（${he.filesScanned} 个文件）` : ''}，指南也未提及——零命中只说明这些文件里没有该标识符，不是「API 不存在」的证据` }
   return { verdict: 'unknown', text: '双源都未能取证（无指南根且探不到宿主）——先跑 guide-sync --clone 或 --guide 指定指南根' }
 }
 
-export function querySeams(query, { guideRoot = undefined, hostInfo = undefined } = {}) {
+export function querySeams(query, { guideRoot = undefined, hostInfo = undefined, persistIndex = false } = {}) {
   if (!query || typeof query !== 'string') throw new Error('需要查询词：包名或 API 符号')
   const loaded = guideRoot ? listGuideVersions(guideRoot).flatMap((v) => loadGuides(guideRoot, v)) : []
   const guideEvidence = searchGuideEvidence(loaded, query)
@@ -143,7 +143,7 @@ export function querySeams(query, { guideRoot = undefined, hostInfo = undefined 
   const resolvedHost = hostInfo === undefined ? findGlobalDsh() : hostInfo
   const hostEvidence = !resolvedHost ? { kind: isPkg ? 'package' : 'symbol', status: SYMBOL_TEXT_PRESENCE.UNKNOWN, checkedWhere: null }
     : isPkg ? { kind: 'package', ...packageOnHost(packageBase(query.includes('/') ? query : /^dsh-/.test(query) ? `@deepseek-ai/${query}` : query), resolvedHost) }
-    : checkSymbolOnHost(query, resolvedHost)
+    : checkSymbolOnHost(query, resolvedHost, { persist: persistIndex })
   return {
     query, guideRoot: guideRoot ? { root: guideRoot, source: 'explicit' } : { root: null, source: 'none' },
     guideEvidence, seamCatalogHit: seamHit, eventCatalogHit: eventHit,
@@ -152,25 +152,52 @@ export function querySeams(query, { guideRoot = undefined, hostInfo = undefined 
   }
 }
 
+/** 取某个版本的索引：本机装的就是它就现建，否则只认缓存里留存的那份。 */
+function resolveIndexFor(version, installedHost) {
+  const norm = (v) => String(v || '').replace(/^v/, '')
+  if (installedHost?.version && norm(installedHost.version) === norm(version)) {
+    const roots = symbolSearchRoots(installedHost)
+    if (!roots.length) return { index: null, reason: '本机宿主搜索根不存在' }
+    try { return { index: ensureHostIndex({ roots, version: installedHost.version, persist: true }).index } } catch (err) { return { index: null, reason: `索引构建失败：${err.message}` } }
+  }
+  const cached = loadHostIndex(version)
+  return cached ? { index: cached } : { index: null, reason: `本机没有 ${version} 的索引——索引按宿主版本留存，缺旧版时无法差分` }
+}
+
 if (isMainEntry(import.meta.url)) {
-  const USAGE = '用法: node scripts/seams.mjs <包名或符号> [--guide <guide-root>] [--host <版本>]'
-  const argv = process.argv.slice(2), flags = { query: null, guide: null, host: null }
+  const USAGE = '用法: node scripts/seams.mjs <包名或符号> [--guide <guide-root>] [--host <版本>]\n      node scripts/seams.mjs --diff <旧版本> <新版本>   # 两个版本的宿主符号索引差分'
+  const argv = process.argv.slice(2), flags = { query: null, guide: null, host: null, diffFrom: null, diffTo: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--help' || a === '-h') { process.stderr.write(`${USAGE}\n`); process.exit(0) }
     else if (a === '--guide') flags.guide = argv[++i]
     else if (a === '--host') flags.host = argv[++i]
+    else if (a === '--diff') { flags.diffFrom = argv[++i]; flags.diffTo = argv[++i] }
     else if (a.startsWith('--')) { process.stderr.write(`未知参数「${a}」\n${USAGE}\n`); process.exit(2) }
     else if (!flags.query) flags.query = a
     else { process.stderr.write(`查询词只要一个\n${USAGE}\n`); process.exit(2) }
   }
-  if (!flags.query) { process.stderr.write(`${USAGE}\n`); process.exit(2) }
   const installedHost = findGlobalDsh()
   const normVer = (v) => String(v || '').replace(/^v/, '')
+  if (flags.diffFrom || flags.diffTo) {
+    if (!flags.diffFrom || !flags.diffTo) { process.stderr.write(`--diff 需要两个版本\n${USAGE}\n`); process.exit(2) }
+    const a = resolveIndexFor(flags.diffFrom, installedHost), b = resolveIndexFor(flags.diffTo, installedHost)
+    const blocker = !a.index ? a.reason : !b.index ? b.reason : null
+    if (blocker) {
+      printJson({ available: false, from: flags.diffFrom, to: flags.diffTo, reason: blocker })
+      process.stderr.write(`\n差分不可用：${blocker}\n`)
+      process.exit(2)
+    }
+    const diff = diffHostIndexes(a.index, b.index)
+    printJson(diff)
+    process.stderr.write(`\n差分 ${diff.from.version} → ${diff.to.version}：新增 ${diff.added.count}，消失 ${diff.removed.count}，命中文件数变化 ${diff.scopeChanged.count}\n`)
+    process.exit(0)
+  }
+  if (!flags.query) { process.stderr.write(`${USAGE}\n`); process.exit(2) }
   const rootInfo = flags.guide ? { root: flags.guide, source: '--guide' } : resolveGuideRoot({ hostVersion: flags.host || installedHost?.version || null })
   // --host 只决定指南版本选择；宿主物理实测始终查本机（或 DSH_HOST_PATH 指向的宿主）。
   // 显式目标与本机版本不一致时如实披露边界，不让人误以为查的是目标宿主。
-  const report = querySeams(flags.query, { guideRoot: rootInfo.root, hostInfo: installedHost })
+  const report = querySeams(flags.query, { guideRoot: rootInfo.root, hostInfo: installedHost, persistIndex: true })
   report.guideRoot = { ...rootInfo, versions: rootInfo.root ? listGuideVersions(rootInfo.root).length : 0 }
   if (flags.host) report.requestedHost = flags.host
   if (flags.host && installedHost?.version && normVer(flags.host) !== normVer(installedHost.version)) {

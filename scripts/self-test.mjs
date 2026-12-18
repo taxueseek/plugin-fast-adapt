@@ -83,9 +83,9 @@ import './self-test/cli.test.mjs'
 import './self-test/cli-contract.test.mjs'
 import './self-test/lexer.test.mjs'
 import './self-test/dsh-030-adapt.test.mjs'
+import './self-test/host-index.test.mjs'
 // 本节放最后：里面的守卫要等前面所有用例跑完才核对真实台账有没有被写。
 import './self-test/runlog.test.mjs'
-
 process.stderr.write('plugin-fast-adapt 自检\n\n')
 
 // ── 1. 扫描器：不误报 ──────────────────────────────────────────────────────
