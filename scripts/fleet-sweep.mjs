@@ -17,7 +17,7 @@ import { cacheRoot } from './lib/cache-root.mjs'
 import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
 import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
-import { dirFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
+import { dirFingerprint, isTruncatedFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
 
@@ -299,6 +299,7 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
     peerPatch: audit.peerPatch || [], compatPatch: audit.compatPatch || [],
     ...(cuaVerify ? { cuaVerifyPlan: cuaVerify } : {}),
     ...(cached?.cached ? { auditCached: true } : {}),
+    ...(audit.unreadablePatch ? { unreadablePatch: audit.unreadablePatch } : {}),
     ...(audit.unloadResidual ? { unloadResidual: true } : {}), ...(audit.hostBundled ? { hostBundled: true } : {}), ...(appliedPatches ? { appliedPatches } : {}),
   }
 }
@@ -313,7 +314,7 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
   const parsed = readJsonSafe(cacheFile)
   if (parsed?.envStamp === envStamp && parsed.entries && typeof parsed.entries === 'object') disk = parsed
   const dirFromKey = (k) => (k && !k.startsWith('pkg:') ? k.split('\0')[0] : null)
-  const slimAudit = (a) => a && ({ overallScore: a.overallScore, scores: a.scores, findings: a.findings, peerPatch: a.peerPatch, compatPatch: a.compatPatch, ...(a.unloadResidual ? { unloadResidual: true } : {}), ...(a.hostBundled ? { hostBundled: true } : {}) })
+  const slimAudit = (a) => a && ({ overallScore: a.overallScore, scores: a.scores, findings: a.findings, peerPatch: a.peerPatch, compatPatch: a.compatPatch, ...(a.unreadablePatch ? { unreadablePatch: a.unreadablePatch } : {}), ...(a.unloadResidual ? { unloadResidual: true } : {}), ...(a.hostBundled ? { hostBundled: true } : {}) })
   return {
     stats,
     get(k) {
@@ -321,7 +322,9 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
       const dir = dirFromKey(k)
       const rec = dir ? disk.entries[k] : null
       if (!rec) { stats.misses++; return undefined }
-      if (rec.fp !== dirFingerprint(dir)) { delete disk.entries[k]; dirty = true; stats.invalidated++; return undefined }
+      const fp = dirFingerprint(dir)
+      // 指纹截断（>4000 文件，后缀 :t）时排序靠后的改动指纹不可见，读缓存等于假绿；同理指纹缺失。
+      if (!fp || isTruncatedFingerprint(fp) || rec.fp !== fp) { delete disk.entries[k]; dirty = true; stats.invalidated++; return undefined }
       const val = { build: rec.build, audit: rec.audit, cached: true }
       mem.set(k, val)
       stats.hits++
@@ -332,7 +335,7 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
       const dir = dirFromKey(k)
       if (!dir) return
       const fp = dirFingerprint(dir)
-      if (!fp) return
+      if (!fp || isTruncatedFingerprint(fp)) return
       disk.entries[k] = { fp, build: v.build, audit: slimAudit(v.audit) }
       dirty = true
     },

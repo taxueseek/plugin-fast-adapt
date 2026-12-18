@@ -5,7 +5,7 @@ import path from 'node:path'
 import { printJson, compareVersions, packageBase } from './lib/scanner.mjs'
 import { findSourceFiles, pickScanRoots, createPluginSnapshot } from './lib/plugin-snapshot.mjs'
 export { findSourceFiles, pickScanRoots }
-import { loadGuides, listGuideVersions } from './lib/guide-parser.mjs'
+import { loadGuides, listGuideVersions, guideIndexUnreadable } from './lib/guide-parser.mjs'
 import { loadSynthesizedGuides } from './lib/types-diff.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
 import { packageOnHost, resolvePackageSubpathOnHost } from './lib/host-scope.mjs'
@@ -157,7 +157,11 @@ export function scanPlugin(pluginDir, guides, { localVersion = null, targetVersi
 export function scanPluginFromGuideRoot(pluginDir, guideRoot, options = {}) {
   const guides = listGuideVersions(guideRoot).flatMap((v) => loadGuides(guideRoot, v))
   if (options.synthesizedDir) guides.push(...loadSynthesizedGuides(options.localVersion, { maxVersion: options.targetVersion, rootDir: options.synthesizedDir }))
-  return scanPlugin(pluginDir, guides, options)
+  const r = scanPlugin(pluginDir, guides, options)
+  // 读不到的指南清单透传报告（无则不加字段）：零命中的结论要能说明「指南是否读全」。
+  const unreadable = guideIndexUnreadable(guideRoot)
+  if (unreadable.length) r.unreadableGuides = unreadable
+  return r
 }
 
 if (isMainEntry(import.meta.url)) {

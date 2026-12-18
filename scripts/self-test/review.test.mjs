@@ -508,3 +508,27 @@ test('quick-smoke：支持 v0.2.3-alpha.2 ToolRegistry 新契约方法（getAll 
   assert.strictEqual(res.success, true, `冒烟应通过，实得: ${res.error}`)
   assert.strictEqual(res.registeredTools.length, 2, '应记录 register 与 include 合并后的 2 个工具')
 })
+
+test('audit：cordis.patch.yml 读不到时披露 unreadablePatch 且不扣分、不报禁止表达式（2026-12-18 四态收口残留）', () => {
+  const dir = tmpPluginDir('patch-unreadable')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'patch-unreadable', version: '1.0.0', main: 'index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const name = "patch-unreadable"\nexport function apply() {}\n')
+  // 补丁是目录：readFileSync 必抛 EISDIR。旧实现 catch {} 吞掉当干净，分数虚高。
+  fs.mkdirSync(path.join(dir, 'cordis.patch.yml'))
+  const report = auditPlugin(dir)
+  assert.ok(report.unreadablePatch, '读不到补丁必须披露')
+  assert.strictEqual(report.unreadablePatch.file, 'cordis.patch.yml')
+  assert.ok(report.unreadablePatch.error, '披露要带错误码')
+  assert.ok(!report.findings.some((f) => f.title.includes('禁止的 !!js')), '没核查不能报成无命中')
+  assert.strictEqual(report.scores.resilience, 100, '没核查不扣分——扣分的前提是查到了问题')
+})
+
+test('audit：补丁可读且干净时不带 unreadablePatch（成功路径形状不变）', () => {
+  const dir = tmpPluginDir('patch-clean')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'patch-clean', version: '1.0.0', main: 'index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const name = "patch-clean"\nexport function apply() {}\n')
+  fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), '- patch-clean:\n    config:\n      greeting: hello\n')
+  const report = auditPlugin(dir)
+  assert.ok(!('unreadablePatch' in report), '干净路径不应多出披露字段')
+  assert.ok(!report.findings.some((f) => f.title.includes('禁止的 !!js')))
+})

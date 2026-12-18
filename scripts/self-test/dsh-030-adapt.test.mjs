@@ -15,7 +15,7 @@ import { inspectPluginItem } from '../fleet-sweep.mjs'
 import { execFileSync } from 'node:child_process'
 import { parsePatchEntries, probeCuaReadiness, probeEnvironment, scanOverlay } from '../env-doctor.mjs'
 import { dirFingerprint } from '../lib/fingerprint.mjs'
-import { extractAnchors, listGuideVersions, loadGuides, parseGuideMarkdown } from '../lib/guide-parser.mjs'
+import { extractAnchors, listGuideVersions, loadGuides, parseGuideMarkdown, guideIndexUnreadable } from '../lib/guide-parser.mjs'
 import { createPluginSnapshot } from '../lib/plugin-snapshot.mjs'
 import { scanPlugin } from '../code-scan.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
@@ -489,6 +489,52 @@ test('guide-parser：预编译指南索引缓存命中且目录变更自动失�
   fs.writeFileSync(path.join(v2, 'guide.md'), '# Agent\n\n## Change\n\nRemoved `ctx.agents.register`.\n\n## Migration\n\n1. Use `registerTestAgent`.\n')
   assert.deepStrictEqual(listGuideVersions(gRoot), ['v0.3.0-rc.1', 'v0.3.0-rc.2'])
   assert.strictEqual(loadGuides(gRoot, 'v0.3.0-rc.2')[0].anchors.members[0], 'ctx.agents.register')
+})
+
+test('guide-parser：一份 guide.md 读不到只丢它自己，失败进清单且后续主题不连坐（2026-12-18 四态收口残留）', () => {
+  const gRoot = mkTmp('guide-partial')
+  const v = path.join(gRoot, 'v0.3.0-rc.1')
+  // guide.md 是目录：readFileSync 必抛 EISDIR。旧实现整版一个 catch，好主题排在它后面被连坐吞掉。
+  fs.mkdirSync(path.join(v, 'a-bad', 'guide.md'), { recursive: true })
+  const good = path.join(v, 'z-good')
+  fs.mkdirSync(good, { recursive: true })
+  fs.writeFileSync(path.join(good, 'guide.md'), '# Good\n\n## Change\n\nRemoved `ctx.goodSymbol`.\n\n## Migration\n\n1. Use other.\n')
+  assert.deepStrictEqual(listGuideVersions(gRoot), ['v0.3.0-rc.1'], '版本要注册（有一份指南读到了）')
+  const guides = loadGuides(gRoot, 'v0.3.0-rc.1')
+  assert.strictEqual(guides.length, 1, '好主题不能被坏主题连坐')
+  assert.strictEqual(guides[0].topic, 'z-good')
+  const unreadable = guideIndexUnreadable(gRoot)
+  assert.strictEqual(unreadable.length, 1)
+  assert.strictEqual(unreadable[0].file, 'v0.3.0-rc.1/a-bad/guide.md')
+  assert.ok(unreadable[0].error, '失败要带错误码')
+})
+
+test('guide-parser：无故障时 guideIndexUnreadable 为空（成功路径形状不变）', () => {
+  const gRoot = mkTmp('guide-clean')
+  const dir = path.join(gRoot, 'v0.3.0-rc.1', 'only')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'guide.md'), '# Only\n\n## Change\n\nRemoved `ctx.onlySymbol`.\n\n## Migration\n\n1. Use other.\n')
+  assert.strictEqual(loadGuides(gRoot, 'v0.3.0-rc.1').length, 1)
+  assert.deepStrictEqual(guideIndexUnreadable(gRoot), [])
+})
+
+test('编排报告：指南部分读不到时 scan.unreadableGuides 不被投影丢弃（双轴审查收口）', async () => {
+  // code-scan 已在报告里带 unreadableGuides，但编排层逐字段重建 report.scan 时曾把它丢掉，
+  // run.mjs 主输出看不到「这轮指南没读全」。这里用显式指南根 + 跨版本窗口触发真扫描钉住投影。
+  const { runPluginCheck } = await import('../lib/engine.mjs')
+  const gRoot = mkTmp('guide-proj')
+  const v = path.join(gRoot, 'v0.3.0-rc.1')
+  fs.mkdirSync(path.join(v, 'a-bad', 'guide.md'), { recursive: true })
+  const good = path.join(v, 'z-good')
+  fs.mkdirSync(good, { recursive: true })
+  fs.writeFileSync(path.join(good, 'guide.md'), '# Good\n\n## Change\n\nRemoved `ctx.goodSymbol`.\n\n## Migration\n\n1. Use other.\n')
+  const plugDir = mkTmp('guide-proj-plug')
+  fs.writeFileSync(path.join(plugDir, 'package.json'), JSON.stringify({ name: 'proj-plug', version: '1.0.0', type: 'module', main: 'index.js' }))
+  fs.writeFileSync(path.join(plugDir, 'index.js'), 'ctx.goodSymbol()\n')
+  const res = await runPluginCheck(plugDir, { toolDir: path.resolve(import.meta.dirname, '..'), offline: true, noSmoke: true, noTypecheck: true, noLog: true, guideRoot: gRoot, targetVersion: '0.3.0-rc.1', fromVersion: '0.2.3-alpha.1' })
+  assert.ok(res.output?.scan, `应产出 scan 报告，实得 keys=${Object.keys(res.output || {})}`)
+  assert.ok(res.output.scan.unreadableGuides?.length >= 1, `scan 必须带 unreadableGuides，实得=${JSON.stringify(res.output.scan.unreadableGuides)}`)
+  assert.ok(res.output.scan.unreadableGuides[0].file.includes('a-bad'), '清单要指向读不到的那份')
 })
 
 test('run.mjs：客户端插件自动附带 CUA 验收单，默认产出 fixPlan（dry-run 不改盘）', () => {

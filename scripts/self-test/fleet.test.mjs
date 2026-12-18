@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
+import { dirFingerprint } from '../lib/fingerprint.mjs'
 import { discoverPlugins, inspectPlugin, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins } from '../fleet-sweep.mjs'
 import { LIFECYCLE_STATE, BUILD_STATUS } from '../lib/run-states.mjs'
 import { parseStartupLog } from '../log-doctor.mjs'
@@ -883,4 +884,86 @@ test('回归：git status 读不到时不给「工作区干净」，判 worktree
   const off = checkPrBaseline(clone, { offline: true })
   assert.strictEqual(off.status, PR_BASELINE_STATES.WORKTREE_UNKNOWN)
   assert.strictEqual(off.ready, false)
+})
+
+test('fleet 缓存：指纹截断（>4000 文件）时不读磁盘缓存，排序靠后的改动不能吃过期结论（2026-12-18 四态收口残留）', () => {
+  // 构造 >4000 文件的插件：指纹必然截断（后缀 :t）。先跑一轮让它把「干净」结论写进磁盘缓存，
+  // 再引入一个排序靠后的新文件（globalThis 旁路，audit 必扣分），第二轮必须重新审计出扣分，
+  // 而不是把缓存里的 100 分当成本轮结果。修复前：指纹对靠后文件不可见，第二轮仍是缓存旧结论。
+  const ws = tmpPluginDir('fleet-trunc-ws')
+  const dir = path.join(ws, 'p-trunc')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'p-trunc', version: '1.0.0', main: 'index.js', dsh: {} }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const name = "p-trunc"\nexport function apply() {}\n')
+  for (let i = 0; i < 4050; i++) fs.writeFileSync(path.join(dir, `f${String(i).padStart(4, '0')}.js`), `export const v${i} = ${i}\n`)
+  const cacheDir = tmpPluginDir('fleet-trunc-cache')
+  const env = { ...process.env, DSH_PFA_CACHE_DIR: cacheDir, DSH_PFA_RUNS_DIR: cacheDir }
+  // fleet 有 broken 时退出码 2（本仓既有口径），execFileSync 会抛——按既有先例从 err.stdout 取报告。
+  const runFleet = () => {
+    try { return JSON.parse(execFileSync(process.execPath, [path.join(SCRIPTS, 'fleet-sweep.mjs'), ws, '--json'], { encoding: 'utf8', env })) }
+    catch (err) { return JSON.parse(err.stdout || '') }
+  }
+  const first = runFleet()
+  assert.strictEqual(first.total, 1)
+  assert.strictEqual(first.plugins[0].auditCached ?? null, null, '首轮应为现算（无磁盘缓存可读）')
+  // set 守卫单独钉住：首轮算完后磁盘缓存里不得有该插件的条目（截断条目不落盘）。
+  // 若 set 守卫被摘掉，这里会多出一条 fp 以 :t 结尾的记录；文件都不存在（全程未落盘）同样通过。
+  const cachePathAfterFirst = path.join(cacheDir, 'fleet-audit-v3.json')
+  const diskEntriesAfterFirst = fs.existsSync(cachePathAfterFirst) ? (JSON.parse(fs.readFileSync(cachePathAfterFirst, 'utf8')).entries || {}) : {}
+  const truncEntry = Object.entries(diskEntriesAfterFirst).find(([, v]) => String(v.fp || '').endsWith(':t'))
+  assert.ok(!truncEntry, `截断条目不得落盘（set 守卫），实得 ${JSON.stringify(truncEntry)}`)
+  // 排序靠后的新文件：audit 的共享状态检查会命中 globalThis 赋值并扣分。
+  // 截断条目在写入时就不落盘（set 守卫），第二轮表现为 miss 而非 invalidated——两者都拒绝给出过期结论；
+  // 修复前 set 会落盘且 get 按相等指纹命中，第二轮吃到 100 分旧结论。
+  fs.writeFileSync(path.join(dir, 'zz-late.js'), 'globalThis.__pfaTruncProbe = 1\nexport const late = 1\n')
+  const second = runFleet()
+  assert.strictEqual(second.plugins[0].auditCached ?? null, null, `截断插件第二轮不得吃磁盘缓存，实得 stats=${JSON.stringify(second.cache)}`)
+  assert.ok(second.plugins[0].score < 100, `第二轮必须现算出扣分结论，实得 score=${second.plugins[0].score}（缓存假绿）`)
+})
+
+test('fleet 缓存：预置截断指纹旧条目时 get 守卫拒绝命中（与 set 守卫隔离钉住）', () => {
+  // 存量磁盘缓存里可能躺着修复前写入的截断条目（fp 以 :t 结尾）：get 必须拒绝它，
+  // 否则只要 set 守卫在、get 守卫被摘，旧条目仍会被当成本轮结论。
+  // 隔离构造（关键在指纹逐字相等）：用真截断插件（>4000 文件），先算它当前的截断指纹，
+  // 再把同值指纹与旧的 100 分审计结果预置进磁盘缓存。此时相等比较必过、截断判定是唯一拒绝理由——
+  // get 守卫被摘时必然吃到旧 100 分（auditCached=true），只有它在时才现算出扣分。
+  // 若预置指纹与现算差一个字符（如 f/t 尾巴不同），失活由相等比较完成，测不到截断判定本身。
+  const ws = tmpPluginDir('fleet-truncget-ws')
+  const dir = path.join(ws, 'p-truncget')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'p-truncget', version: '1.0.0', main: 'index.js', dsh: {} }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const name = "p-truncget"\nexport function apply() {}\nglobalThis.__pfaTruncGetProbe = 1\n')
+  for (let i = 0; i < 4050; i++) fs.writeFileSync(path.join(dir, `f${String(i).padStart(4, '0')}.js`), `export const v${i} = ${i}\n`)
+  const cacheDir = tmpPluginDir('fleet-truncget-cache')
+  const env = { ...process.env, DSH_PFA_CACHE_DIR: cacheDir, DSH_PFA_RUNS_DIR: cacheDir }
+  const runFleet = () => {
+    try { return JSON.parse(execFileSync(process.execPath, [path.join(SCRIPTS, 'fleet-sweep.mjs'), ws, '--json'], { encoding: 'utf8', env })) }
+    catch (err) { return JSON.parse(err.stdout || '') }
+  }
+  const fpNow = dirFingerprint(dir)
+  assert.ok(fpNow && fpNow.endsWith(':t'), `真截断插件指纹必须截断，实得 ${fpNow}`)
+  // 预置旧条目：指纹与现算逐字相等（同为截断指纹），审计结果是旧的 100 分干净结论。
+  // envStamp 需与运行时一致：首轮空跑拿到真实 stamp 与 targetVersion 后按真实 key 形状写入
+  // （dirKey = `${dir}\0${effectiveTarget}\0npm`，见 inspectPluginItem），再跑第二轮。
+  const first = runFleet()
+  assert.ok(first.plugins[0].score < 100, '前提：现算必扣分（globalThis 旁路）')
+  const cacheFile = path.join(cacheDir, 'fleet-audit-v3.json')
+  // 截断条目全程不落盘时缓存文件可能从未生成：以首轮报告的 envStamp 同源盘面起步（entries 空），
+  // 随后按真实 key 形状补预置条目，第二轮子进程按同一 envStamp 读盘即命中判定。
+  const seeded = first.cache ? null : null
+  void seeded
+  if (!fs.existsSync(cacheFile)) {
+    fs.mkdirSync(cacheDir, { recursive: true })
+    fs.writeFileSync(cacheFile, JSON.stringify({ envStamp: `${JSON.parse(fs.readFileSync(path.join(SCRIPTS, '..', 'package.json'), 'utf8')).version}\0${first.hostVersion || ''}\0${first.desktopHostVersion || ''}`, entries: {} }))
+  }
+  const disk = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))
+  const staleKey = Object.keys(disk.entries || {}).find((k) => k.includes('p-truncget'))
+  assert.ok(!staleKey, `前提：set 守卫下截断条目不应落盘，实得 keys=${Object.keys(disk.entries || {})}`)
+  const presetKey = `${dir}\0${first.targetVersion || ''}\0npm`
+  disk.entries[presetKey] = { fp: fpNow, build: { ok: true, status: 'OK' }, audit: { overallScore: 100, scores: { performance: 100, resilience: 100, contextBudget: 100, lifecycle: 100, standards: 100 }, findings: [], peerPatch: [], compatPatch: [] } }
+  fs.writeFileSync(cacheFile, JSON.stringify(disk))
+  assert.strictEqual(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).entries[presetKey].fp, fpNow, '预置指纹须与现算逐字相等（隔离前提）')
+  const second = runFleet()
+  assert.strictEqual(second.plugins[0].auditCached ?? null, null, `截断指纹旧条目不得命中（get 守卫），实得 stats=${JSON.stringify(second.cache)}`)
+  assert.ok(second.plugins[0].score < 100, `必须现算出扣分，实得 score=${second.plugins[0].score}（吃旧缓存假绿）`)
 })

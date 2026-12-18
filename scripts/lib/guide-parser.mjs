@@ -215,14 +215,14 @@ function guideRootStamp(guideRoot) {
     if (!e.isDirectory() || !/^v?\d+\.\d+\.\d+/.test(e.name)) continue
     const versionDir = path.join(guideRoot, e.name)
     let topics = []
-    try { topics = fs.readdirSync(versionDir, { withFileTypes: true }) } catch { continue }
+    try { topics = fs.readdirSync(versionDir, { withFileTypes: true }) } catch { parts.push(`${e.name}:unreadable-dir`); continue }
     for (const t of topics) {
       if (!t.isDirectory()) continue
       const guidePath = path.join(versionDir, t.name, 'guide.md')
       try {
         const st = fs.statSync(guidePath)
         parts.push(`${e.name}/${t.name}:${Math.trunc(st.mtimeMs)}:${st.size}`)
-      } catch {}
+      } catch { parts.push(`${e.name}/${t.name}:unreadable`) }
     }
   }
   if (!parts.length) return null
@@ -231,15 +231,23 @@ function guideRootStamp(guideRoot) {
 }
 
 function loadCompiledGuideIndex(guideRoot) {
-  if (!guideRoot || !fs.existsSync(guideRoot)) return null
-  const stamp = guideRootStamp(guideRoot)
-  if (!stamp) return null
+  if (!guideRoot) return null
+  if (!fs.existsSync(guideRoot)) return { stamp: null, versions: [], byVersion: {}, unreadable: [{ file: '.', error: 'ENOENT' }] }
+  let stamp
+  try { stamp = guideRootStamp(guideRoot) } catch (err) { return { stamp: null, versions: [], byVersion: {}, unreadable: [{ file: '.', error: String(err?.code || err?.message || err) }] } }
+  // 根可读但一份指南都没有时 stamp 为 null：与「读不到」分开，索引为空但不算故障。
+  if (!stamp) {
+    let readable = true
+    try { fs.readdirSync(guideRoot, { withFileTypes: true }) } catch { readable = false }
+    return readable ? { stamp: null, versions: [], byVersion: {} } : { stamp: null, versions: [], byVersion: {}, unreadable: [{ file: '.', error: 'unreadable' }] }
+  }
   const abs = path.resolve(guideRoot)
   const mem = memGuideIndex.get(abs)
   if (mem && mem.stamp === stamp) return mem.data
 
-  // key 带 v2：旧 v1 缓存按目录 mtime 生成，可能含过期锚点，不复用。
-  const key = crypto.createHash('sha1').update(`${abs}\0v2`).digest('hex').slice(0, 16)
+  // key 带 v3：v2 缓存没有 unreadable 清单，按旧指纹命中会把「没读到」当「无指南」复用；
+  // v1 按目录 mtime 生成，可能含过期锚点，同样不复用。
+  const key = crypto.createHash('sha1').update(`${abs}\0v3`).digest('hex').slice(0, 16)
   const cacheFile = path.join(cacheRoot(), 'guide-index', `${key}.json`)
   try {
     if (fs.existsSync(cacheFile)) {
@@ -253,31 +261,36 @@ function loadCompiledGuideIndex(guideRoot) {
 
   const byVersion = {}
   const versions = []
+  // 逐主题隔离失败：一份 guide.md 读不到只丢它自己，不再连坐整版后续主题；
+  // 失败清单进索引由消费方披露——「没读到」不能报成「本版无指南」。
+  const unreadable = []
   for (const e of fs.readdirSync(guideRoot, { withFileTypes: true })) {
     if (!e.isDirectory() || !/^v?\d+\.\d+\.\d+/.test(e.name)) continue
     const versionDir = path.join(guideRoot, e.name)
     let hasGuide = false
     const guides = []
-    try {
-      for (const topic of fs.readdirSync(versionDir)) {
-        const guidePath = path.join(versionDir, topic, 'guide.md')
-        if (!fs.existsSync(guidePath)) continue
-        hasGuide = true
+    let topics = null
+    try { topics = fs.readdirSync(versionDir) } catch (err) { unreadable.push({ file: e.name, error: String(err?.code || err?.message || err) }) }
+    if (topics) for (const topic of topics) {
+      const guidePath = path.join(versionDir, topic, 'guide.md')
+      if (!fs.existsSync(guidePath)) continue
+      hasGuide = true
+      try {
         const raw = fs.readFileSync(guidePath, 'utf8')
         const parsed = parseGuideMarkdown(raw)
         const anchors = extractAnchors(parsed.change, parsed.migration)
         if (!anchors.packages.length && !anchors.members.length && !anchors.codes.length) continue
         const idx = raw.split('\n').findIndex((l) => /^#\s+/.test(l.replace(/\r$/, '')))
         guides.push({ version: e.name, topic, guideFile: `${e.name}/${topic}/guide.md`, titleLine: idx >= 0 ? idx + 1 : null, ...parsed, anchors })
-      }
-    } catch {}
+      } catch (err) { unreadable.push({ file: `${e.name}/${topic}/guide.md`, error: String(err?.code || err?.message || err) }) }
+    }
     if (hasGuide) {
       versions.push(e.name)
       byVersion[e.name] = guides
     }
   }
   versions.sort((a, b) => compareVersions(a.replace(/^v/, ''), b.replace(/^v/, '')))
-  const data = { stamp, versions, byVersion }
+  const data = { stamp, versions, byVersion, ...(unreadable.length ? { unreadable } : {}) }
   memGuideIndex.set(abs, { stamp, data })
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true })
@@ -302,6 +315,12 @@ export function loadGuides(guideRoot, version, { releasesDir = null } = {}) {
     }
   }
   return []
+}
+
+/** 编译索引里读不到的指南清单（无则空数组）：消费方据此把「没读到」与「本版无指南」分开。 */
+export function guideIndexUnreadable(guideRoot) {
+  const compiled = loadCompiledGuideIndex(guideRoot)
+  return compiled?.unreadable ?? []
 }
 
 export function listGuideVersions(guideRoot, { releasesDir = null } = {}) {

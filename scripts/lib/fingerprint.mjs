@@ -44,6 +44,11 @@ export function dirFingerprint(dir, { maxFiles = MAX_FILES } = {}) {
   return `${hash}:${rows.length}:${truncated ? 't' : 'f'}`
 }
 
+/** 指纹是否截断的唯一判据：截断指纹对排序靠后的文件不可见，消费方不得据此认定「未变化」。 */
+export function isTruncatedFingerprint(fp) {
+  return typeof fp === 'string' && fp.endsWith(':t')
+}
+
 /** 写入 JSON 到临时文件后 rename，避免并发读方看到半截内容。 */
 export function writeJsonAtomic(file, value) {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`

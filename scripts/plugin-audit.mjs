@@ -178,7 +178,10 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
         add('resilience', 'MEDIUM', 'cordis.patch.yml', 'cordis.patch.yml 的 disabled 使用了非表达式的 !!js 字面量', `disabled 若需静态开关请直接写布尔值 true/false，或使用带引号的 JS 表达式字符串（如 !!js "ctx.get('profileContext')?.name !== 'desktop'"）；命中位置: ${disabledLiteralHits.map((h) => `L${h.line}(!!js ${h.expr})`).join(', ')}。`, { priority: 'P1' })
         deduct('resilience', 70, 10)
       }
-    } catch {}
+    } catch (err) {
+      // 补丁读不到（或分析失败）时不能当「无禁止表达式」：不 add、不扣分，只如实披露没核查这一路。
+      report.unreadablePatch = { file: 'cordis.patch.yml', error: String(err?.code || err?.message || err) }
+    }
   }
 
   const snap = snapshot || createPluginSnapshot(root)
@@ -422,7 +425,7 @@ if (isMainEntry(import.meta.url)) {
     kind: RUN_KIND.AUDIT, time: new Date().toISOString(), durationMs: Date.now() - started,
     plugin: { name: report.plugin.slice(0, at), version: report.plugin.slice(at + 1), dir: path.resolve(targetDir || process.cwd()) },
     ...toolStamp(), host: { version: findGlobalDsh()?.version ?? null },
-    audit: { overallScore: report.overallScore, scores: report.scores, priorityCounts: report.priorityCounts, scannedFiles: report.scannedFiles, targetForm: report.targetForm },
+    audit: { overallScore: report.overallScore, scores: report.scores, priorityCounts: report.priorityCounts, scannedFiles: report.scannedFiles, targetForm: report.targetForm, ...(report.unreadablePatch ? { unreadablePatch: report.unreadablePatch } : {}) },
     scan: scanResult ? { findingCount: scanResult.findingCount ?? scanResult.findings?.length ?? 0, bySeverity: scanResult.bySeverity ?? null } : null,
     blockers: report.findings.filter((f) => f.priority === 'P0' || f.priority === 'P1').map((f) => ({ priority: f.priority, dimension: f.dimension, severity: f.severity, file: f.file, title: f.title })),
   })
@@ -433,6 +436,7 @@ if (isMainEntry(import.meta.url)) {
     }
     printJson({
       plugin: report.plugin, overallScore: report.overallScore, scores: report.scores, priorityCounts: report.priorityCounts,
+      ...(report.unreadablePatch ? { unreadablePatch: report.unreadablePatch } : {}),
       blockers: report.findings.filter((f) => f.priority === 'P0' || f.priority === 'P1').map(({ priority, dimension, file, title, detail }) => ({ priority, dimension, file, title, detail })),
       peerPatch: report.peerPatch?.length ? report.peerPatch : undefined,
       compatPatch: report.compatPatch?.length ? report.compatPatch : undefined,
@@ -440,5 +444,5 @@ if (isMainEntry(import.meta.url)) {
     process.exit(0)
   }
   printJson(report)
-  process.stderr.write(`\n插件: ${report.plugin}（扫 ${report.scannedFiles} 个文件）| 总分: ${report.overallScore}/100 | 发现: ${report.findings.length} 项\n`)
+  process.stderr.write(`\n插件: ${report.plugin}（扫 ${report.scannedFiles} 个文件）| 总分: ${report.overallScore}/100 | 发现: ${report.findings.length} 项${report.unreadablePatch ? ` | ⚠ ${report.unreadablePatch.file} 读不到（${report.unreadablePatch.error}），!!js 检查未核查——分数不含这一路` : ''}\n`)
 }

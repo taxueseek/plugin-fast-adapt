@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
-import { buildHostIndex, ensureHostIndex, querySymbol, diffHostIndexes, indexFilePath } from '../lib/host-index.mjs'
+import { buildHostIndex, ensureHostIndex, querySymbol, diffHostIndexes, indexFilePath, listIndexFiles } from '../lib/host-index.mjs'
 import { SYMBOL_TEXT_PRESENCE, GUIDE_STATE } from '../lib/run-states.mjs'
 import { querySeams, resolveGuideRoot } from '../seams.mjs'
 
@@ -164,4 +164,54 @@ test('resolveGuideRoot：缓存根读不到与本机没有缓存要分开报', (
     if (prev === undefined) delete process.env.DSH_PFA_CACHE_DIR
     else process.env.DSH_PFA_CACHE_DIR = prev
   }
+})
+
+test('索引：子目录读不到时收进 unreadable，零命中如实标注范围不完整（2026-12-18 四态收口残留）', () => {
+  // 真子目录撤掉读权限：walk 递归到它时 readdirSync 必抛 EACCES。
+  // 旧实现直接 return 跳过、只有部分文件进索引，零命中照样报 text-absent。
+  if (process.platform === 'win32') return { skipped: 'Windows 目录 ACL 与 POSIX 权限不同，此构造不适用' }
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return { skipped: 'root 忽略目录权限，EACCES 不可达' }
+  const root = fakeHost('hi-unreadable-dir', { files: 3, needle: 'visibleSymbol' })
+  const blocked = path.join(root, 'lib', 'blocked')
+  fs.mkdirSync(blocked)
+  fs.writeFileSync(path.join(blocked, 'hidden.js'), 'export function hiddenSymbol() {}\n')
+  fs.chmodSync(blocked, 0o000)
+  try {
+    const listed = listIndexFiles([root])
+    assert.ok(listed.unreadable.length >= 1, `读不到的子目录必须登记: ${JSON.stringify(listed.unreadable)}`)
+    const index = buildHostIndex([root])
+    assert.ok(index.unreadable?.length >= 1, '索引要带 unreadable 清单')
+    assert.ok(!index.files.some((f) => f.includes('blocked')), '被挡住目录里的文件不得进索引')
+    const hit = querySymbol(index, 'neverExistedSymbol')
+    assert.strictEqual(hit.status, SYMBOL_TEXT_PRESENCE.TEXT_ABSENT, '已扫范围内确实没有')
+    assert.strictEqual(hit.unreadableDirs, index.unreadable.length, '零命中必须带不可读子目录数，不能当全量不存在')
+    const found = querySymbol(index, 'visibleSymbol')
+    assert.strictEqual(found.status, SYMBOL_TEXT_PRESENCE.TEXT_PRESENT)
+    assert.strictEqual(found.unreadableDirs, index.unreadable.length, '命中时也带上，范围的完整性与命中无关')
+  } finally {
+    try { fs.chmodSync(blocked, 0o755) } catch {}
+  }
+})
+
+test('索引：无不可读子目录时输出不带 unreadableDirs（成功路径形状不变）', () => {
+  const root = fakeHost('hi-clean-scope', { files: 3, needle: 'cleanSymbol' })
+  const index = buildHostIndex([root])
+  assert.deepStrictEqual(index.unreadable, [])
+  const hit = querySymbol(index, 'neverExistedSymbol')
+  assert.ok(!('unreadableDirs' in hit), '干净范围零命中不应多出字段')
+})
+
+test('seams：指南部分读不到时结论文案点明覆盖范围，不误称「无指南根」（文本归因四态收口）', () => {
+  // 指南根可读、读到一份、另一份读不到：state 仍是 loaded，但「未提及」只覆盖已读部分。
+  const guideRoot = tmpPluginDir('hi-guide-partial')
+  const badDir = path.join(guideRoot, 'v0.2.1-alpha.2', 'bad-topic')
+  fs.mkdirSync(path.join(badDir, 'guide.md'), { recursive: true })
+  const goodFile = path.join(guideRoot, 'v0.2.1-alpha.2', 'good-topic', 'guide.md')
+  fs.mkdirSync(path.dirname(goodFile), { recursive: true })
+  fs.writeFileSync(goodFile, '# Fixture\n\n## Change\n\nThe package @deepseek-ai/dsh-settings was removed.\n\n## Migration\n\n1. Replace x.\n')
+  const r = querySeams('nevermentionedSymbol', { guideRoot, hostInfo: null })
+  assert.strictEqual(r.guide.state, GUIDE_STATE.LOADED)
+  assert.ok(r.guide.unreadable?.length >= 1, '部分指南读不到必须进 guide.unreadable')
+  assert.ok(r.conclusion.text.includes('没读到'), '结论文案必须点明指南侧未全核查')
+  assert.ok(!r.conclusion.text.includes('无指南根'), '已读到指南就不能说「无指南根」')
 })

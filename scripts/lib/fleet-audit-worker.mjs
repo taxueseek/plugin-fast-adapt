@@ -18,6 +18,7 @@ parentPort.on('message', (msg) => {
     const slim = audit && {
       overallScore: audit.overallScore, scores: audit.scores, findings: audit.findings,
       peerPatch: audit.peerPatch, compatPatch: audit.compatPatch,
+      ...(audit.unreadablePatch ? { unreadablePatch: audit.unreadablePatch } : {}),
       ...(audit.unloadResidual ? { unloadResidual: true } : {}), ...(audit.hostBundled ? { hostBundled: true } : {}),
     }
     parentPort.postMessage({ id, ok: true, build, audit: slim })

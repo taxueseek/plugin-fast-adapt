@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { printJson, compareVersions, packageBase } from './lib/scanner.mjs'
 import { SYMBOL_TEXT_PRESENCE, GUIDE_STATE } from './lib/run-states.mjs'
-import { loadGuides, listGuideVersions } from './lib/guide-parser.mjs'
+import { loadGuides, listGuideVersions, guideIndexUnreadable } from './lib/guide-parser.mjs'
 import { pickMigrationSteps } from './code-scan.mjs'
 import { syncGuides } from './guide-sync.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
@@ -64,9 +64,10 @@ function checkSymbolOnHost(query, hostInfo, { persist = false } = {}) {
   return {
     kind: 'symbol', status: hit.status, filesScanned: hit.filesScanned, hitFiles: hit.hitFiles,
     evidence: hit.evidence, mode: hit.mode,
+    ...(hit.unreadableDirs ? { unreadableDirs: hit.unreadableDirs } : {}),
     index: { version: ensured.index.version, source: ensured.source, builtAt: ensured.index.builtAt, symbolCount: hit.symbolCount, skippedFiles: hit.skippedFiles },
     checkedWhere: roots.join(', '),
-    caveat: `文本命中是弱证据；零命中只说明这 ${hit.filesScanned} 个文件里没有该标识符${hit.skippedFiles ? `，另有 ${hit.skippedFiles} 个超 2MB 文件不在索引里` : ''}`,
+    caveat: `文本命中是弱证据；零命中只说明这 ${hit.filesScanned} 个文件里没有该标识符${hit.skippedFiles ? `，另有 ${hit.skippedFiles} 个超 2MB 文件不在索引里` : ''}${hit.unreadableDirs ? `，另有 ${hit.unreadableDirs} 个子目录读不到不在扫描范围内` : ''}`,
   }
 }
 
@@ -145,10 +146,14 @@ function synthesize(query, ge, he, seam, ev, guide = { state: GUIDE_STATE.LOADED
   if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_PRESENT) return unavailable
     ? { verdict: 'text-present-guide-unavailable', text: `宿主源码有该词（弱证据）；${tail}` }
     : { verdict: 'text-present-no-guide-record', text: '宿主源码有该词（弱证据），指南未提及——未提及不代表 API 不存在' }
-  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT) return unavailable
-    ? { verdict: 'no-record-guide-unavailable', text: `宿主全范围索引零命中${he.filesScanned ? `（${he.filesScanned} 个文件）` : ''}；${tail}` }
-    : { verdict: 'no-record', text: `宿主全范围索引零命中${he.filesScanned ? `（${he.filesScanned} 个文件）` : ''}，指南也未提及——零命中只说明这些文件里没有该标识符，不是「API 不存在」的证据` }
-  return { verdict: 'unknown', text: `双源都未能取证（${unavailable ? (GUIDE_UNAVAILABLE_TEXT[guide.state] || '指南侧没取证') : '无指南根'}，宿主侧也探不到）——先跑 guide-sync --clone 或 --guide 指定指南根` }
+  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT) {
+    const scopeNote = he.unreadableDirs ? `（已扫 ${he.filesScanned ?? 0} 个文件，另有 ${he.unreadableDirs} 个子目录读不到不在扫描范围内）` : `（${he.filesScanned ?? 0} 个文件全范围）`
+    return unavailable
+      ? { verdict: 'no-record-guide-unavailable', text: `宿主索引零命中${scopeNote}；${tail}` }
+      : { verdict: 'no-record', text: `宿主索引零命中${scopeNote}，指南也未提及——零命中只说明这些文件里没有该标识符，不是「API 不存在」的证据` }
+  }
+  const guideSide = unavailable ? (GUIDE_UNAVAILABLE_TEXT[guide.state] || '指南侧没取证') : guide.unreadable?.length ? `指南侧部分没读到（${guide.unreadable.length} 份）` : '指南侧无记录'
+  return { verdict: 'unknown', text: `双源都未能取证（${guideSide}，宿主侧也探不到）——先跑 guide-sync --clone 或 --guide 指定指南根` }
 }
 
 export function querySeams(query, { guideRoot = undefined, guideRootInfo = null, hostInfo = undefined, persistIndex = false } = {}) {
@@ -156,9 +161,11 @@ export function querySeams(query, { guideRoot = undefined, guideRootInfo = null,
   const root = guideRootInfo ? guideRootInfo.root : (guideRoot ?? null)
   const source = guideRootInfo?.source || (root ? 'explicit' : 'none')
   let loaded = [], guideState = guideRootInfo?.state || GUIDE_STATE.NO_ROOT, guideError = guideRootInfo?.reason || null
+  let unreadableGuides = []
   if (root) {
     try {
       loaded = listGuideVersions(root).flatMap((v) => loadGuides(root, v))
+      unreadableGuides = guideIndexUnreadable(root)
       guideState = loaded.length ? GUIDE_STATE.LOADED : GUIDE_STATE.EMPTY
       guideError = null
     } catch (err) { guideState = GUIDE_STATE.UNREADABLE; guideError = String(err?.message || err) }
@@ -177,12 +184,16 @@ export function querySeams(query, { guideRoot = undefined, guideRootInfo = null,
   const hostEvidence = !resolvedHost ? { kind: isPkg ? 'package' : 'symbol', status: SYMBOL_TEXT_PRESENCE.UNKNOWN, checkedWhere: null }
     : isPkg ? { kind: 'package', ...packageOnHost(packageBase(query.includes('/') ? query : /^dsh-/.test(query) ? `@deepseek-ai/${query}` : query), resolvedHost) }
     : checkSymbolOnHost(query, resolvedHost, { persist: persistIndex })
-  const guide = { state: guideState, error: guideError, versions: loaded.length }
+  // 部分指南读不到时仍是 LOADED，但「未提及」的分量打折：清单随报告披露，结论文案点明没核查的那几份。
+  const partialNote = unreadableGuides.length ? `指南侧另有 ${unreadableGuides.length} 份没读到（${unreadableGuides.map((u) => u.file).join('、')}），未提及只覆盖已读到的部分` : null
+  const guide = { state: guideState, error: guideError, versions: loaded.length, ...(unreadableGuides.length ? { unreadable: unreadableGuides } : {}) }
+  const conclusion = synthesize(query, guideEvidence, hostEvidence, seamHit, eventHit, guide)
+  if (partialNote && !conclusion.text.includes('没读到')) conclusion.text = `${conclusion.text}；${partialNote}`
   return {
     query, guideRoot: root ? { root, source } : { root: null, source }, guide,
     guideEvidence, docsRoot, seamCatalogHit: seamHit, eventCatalogHit: eventHit,
     host: resolvedHost ? { version: resolvedHost.version, source: resolvedHost.source } : null,
-    hostEvidence, conclusion: synthesize(query, guideEvidence, hostEvidence, seamHit, eventHit, guide),
+    hostEvidence, conclusion,
   }
 }
 

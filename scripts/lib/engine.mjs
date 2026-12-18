@@ -455,6 +455,7 @@ export function compactRunOutput({ pluginPkg, hostVersion, windowLocal, windowTa
   return {
     success: !exitFail, plugin: `${pluginPkg.name}@${pluginPkg.version}`, host: hostVersion ?? '未知', window: `${windowLocal} → ${windowTarget}`,
     overallScore: auditReport?.overallScore ?? null, priorityCounts: auditReport?.priorityCounts ?? { P0: 0, P1: 0, P2: 0, P3: 0 },
+    ...(auditReport?.unreadablePatch ? { unreadablePatch: auditReport.unreadablePatch } : {}),
     smoke: smokeReport?.success != null ? { success: smokeReport.success, stage: smokeReport.stage, durationMs: smokeReport.durationMs, ...(smokeReport.importMs != null ? { importMs: smokeReport.importMs, applyMs: smokeReport.applyMs } : {}) } : { skipped: true },
     typecheck: typecheck?.status ?? TYPECHECK_STATUS.SKIPPED, realSmoke: realSmoke ? { status: realSmoke.status } : undefined,
     ...(fixReport ? { fix: fixReport } : {}),
@@ -472,7 +473,7 @@ export async function runPluginCheck(pluginDir, options = {}) {
     toolDir, toolVersion = null, targetVersion = null, fromVersion = null, profile = null,
     offline = false, noClone = false, noSmoke = false, noTypecheck = false, noLog = false,
     realSmoke = false, runTests = false, strict = false, force = false, checkUpstream = false,
-    fix = false, apply = false, compact = false, shared = {}, batch = false,
+    fix = false, apply = false, compact = false, shared = {}, batch = false, guideRoot = null,
   } = options
   const currentToolVersion = toolVersion || '0.0.0'
   const pluginDirAbs = path.resolve(pluginDir)
@@ -522,7 +523,7 @@ export async function runPluginCheck(pluginDir, options = {}) {
   }
 
   const analysis = await analyzePlugin(pluginDirAbs, {
-    targetVersion, fromVersion, profile: selectedProfile, offline, noClone, noSmoke, checkUpstream, fix, applyFix: apply, shared,
+    targetVersion, fromVersion, profile: selectedProfile, offline, noClone, noSmoke, checkUpstream, fix, applyFix: apply, shared, guideRoot,
   })
   const { env, hostVersion, hostSource, officialTarget, versionResult, pluginUpstream, windowInfo, auditReport, scanResult, fixPlan, fixReport, smokeResult, stages } = analysis
   const { local: windowLocal, target: windowTarget } = windowInfo
@@ -552,9 +553,9 @@ export async function runPluginCheck(pluginDir, options = {}) {
     env: stages.env, version: versionResult?.resolution ?? null, guides: stages.guides?.output?.guides ?? null,
     ...(pluginUpstream ? { pluginUpstream } : {}), typesDiff: stages.typesDiff ?? null,
     scan: scanResult
-      ? { findingCount: scanResult.findingCount, bySeverity: scanResult.bySeverity, criticalOrHigh: scanResult.criticalOrHigh, criticalOrHighEntries: scanResult.criticalOrHighEntries, hostVerification: scanResult.hostVerification, guidesConsidered: scanResult.guidesConsidered, docGapCount: scanResult.docGapCount ?? 0, docGapSymbols: scanResult.docGapSymbols ?? [], coverage, findings: scanResult.findings }
+      ? { findingCount: scanResult.findingCount, bySeverity: scanResult.bySeverity, criticalOrHigh: scanResult.criticalOrHigh, criticalOrHighEntries: scanResult.criticalOrHighEntries, hostVerification: scanResult.hostVerification, guidesConsidered: scanResult.guidesConsidered, docGapCount: scanResult.docGapCount ?? 0, docGapSymbols: scanResult.docGapSymbols ?? [], ...(scanResult.unreadableGuides?.length ? { unreadableGuides: scanResult.unreadableGuides } : {}), coverage, findings: scanResult.findings }
       : { findingCount: null, skipped: true, reason: skipReason, coverage, error: Boolean(stages.guides?.error || stages.scan?.error) },
-    audit: auditReport ? { scores: auditReport.scores, overallScore: auditReport.overallScore, priorityCounts: auditReport.priorityCounts, findings: auditReport.findings, versionAdvice: auditReport.versionAdvice ?? null, peerPatch: auditReport.peerPatch ?? null, compatPatch: auditReport.compatPatch ?? null } : null,
+    audit: auditReport ? { scores: auditReport.scores, overallScore: auditReport.overallScore, priorityCounts: auditReport.priorityCounts, findings: auditReport.findings, versionAdvice: auditReport.versionAdvice ?? null, peerPatch: auditReport.peerPatch ?? null, compatPatch: auditReport.compatPatch ?? null, ...(auditReport.unreadablePatch ? { unreadablePatch: auditReport.unreadablePatch } : {}) } : null,
     ...(fixPlan ? { fixPlan } : {}),
     ...(fixReport ? { fix: fixReport } : {}),
     ...(cuaPlan ? { cuaVerifyPlan: cuaPlan } : {}),
@@ -580,7 +581,7 @@ export async function runPluginCheck(pluginDir, options = {}) {
   if (criticalOrHigh > 0) verdictLines.push(`⚠ critical/high 命中 ${criticalOrHigh} 个位置${criticalOrHighEntries > criticalOrHigh ? `（指南级 ${criticalOrHighEntries} 条）` : ''}`)
   else if (report.scan?.findingCount != null) verdictLines.push(`扫描命中 ${report.scan.findingCount} 处（无 critical/high）`)
   if ((report.scan?.docGapCount ?? 0) > 0) verdictLines.push(`⚠ 其中 ${report.scan.docGapCount} 处为包面差分 doc-gap（${(report.scan.docGapSymbols || []).join('、')}）`)
-  if (report.audit) verdictLines.push(`体检 ${report.audit.overallScore}/100（性能 ${report.audit.scores.performance}/弹性 ${report.audit.scores.resilience}/预算 ${report.audit.scores.contextBudget}/生命周期 ${report.audit.scores.lifecycle}）`)
+  if (report.audit) verdictLines.push(`体检 ${report.audit.overallScore}/100（性能 ${report.audit.scores.performance}/弹性 ${report.audit.scores.resilience}/预算 ${report.audit.scores.contextBudget}/生命周期 ${report.audit.scores.lifecycle}）${report.audit.unreadablePatch ? ` ⚠ ${report.audit.unreadablePatch.file} 读不到（${report.audit.unreadablePatch.error}），!!js 检查未核查` : ''}`)
   if (fixReport) verdictLines.push(`自动修补（${fixReport.mode}）：代码变换 ${fixReport.transforms} 处、peer 迁移 ${fixReport.moves} 处${fixReport.backupRel ? `（已备份至 ${fixReport.backupRel}）` : ''}`)
   if (smokeReport?.status === SMOKE_STATUS.ERROR || smokeReport?.success === false) verdictLines.push(`⚠ 冒烟阻断（${smokeReport.stage || 'runtime_execution'}）——${String(smokeReport.error || '').split('\n')[0]}`)
   else if (smokeReport?.success != null) verdictLines.push(`冒烟通过（${smokeReport.registeredToolsCount} 工具，${smokeReport.durationMs}ms）`)

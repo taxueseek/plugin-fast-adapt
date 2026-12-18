@@ -5,10 +5,11 @@
 // 旧实现报 text-absent，一次适配会话因此手工 grep 同一问题 91 次。
 // 索引一次扫完整个搜索范围，之后查询只读索引，命中给文件与行号证据。
 //
-// 边界三条，输出里必须如实带上：
+// 边界四条，输出里必须如实带上：
 //   1. 文本证据不是 API 契约——零命中只说明搜索范围内没有这个标识符。
 //   2. 超过 2MB 的文件不进索引，跳过的清单记在 skipped 里。
-//   3. 索引给标识符级增删与命中文件数变化；签名级改动仍由 types-diff 的 .d.ts 差分负责。
+//   3. 读不到的子目录记在 unreadable 里——有它时零命中只是「已扫范围内没有」，不是全量不存在。
+//   4. 索引给标识符级增删与命中文件数变化；签名级改动仍由 types-diff 的 .d.ts 差分负责。
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -28,9 +29,10 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]+$/
 
 export const isIdentifierToken = (s) => IDENTIFIER.test(String(s || ''))
 
-/** 索引落盘位置：缓存根下 host-index/v<版本>.json.gz，文件名即用途与失效键。 */
+/** 索引落盘位置：缓存根下 host-index/v<版本>.json.gz，文件名即用途与失效键。带 schema 后缀：无 unreadable 字段的旧索引与新索引形状不同，靠文件名隔开避免按旧指纹复用。 */
+export const INDEX_SCHEMA_SUFFIX = '.s2'
 export function indexFilePath(version, env = process.env) {
-  return path.join(cacheSubdir('host-index', env), `v${String(version).replace(/^v/, '') || 'unknown'}.json.gz`)
+  return path.join(cacheSubdir('host-index', env), `v${String(version).replace(/^v/, '') || 'unknown'}${INDEX_SCHEMA_SUFFIX}.json.gz`)
 }
 
 /**
@@ -40,10 +42,13 @@ export function indexFilePath(version, env = process.env) {
 export function listIndexFiles(roots) {
   const files = []
   const skipped = []
+  // 子目录读不到时不静默跳过：收进 unreadable，零命中结论据此标注「范围不完整」，
+  // 否则部分文件缺席会被报成符号不存在（与「没读到当没有」同一根因）。
+  const unreadable = []
   const seen = new Set()
   const walk = (dir, rootIdx, isRoot) => {
     let entries
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch (err) { unreadable.push({ dir: path.relative(roots[rootIdx], dir).split(path.sep).join('/') || '.', error: String(err?.code || err?.message || err) }); return }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const e of entries) {
       const full = path.join(dir, e.name)
@@ -66,17 +71,17 @@ export function listIndexFiles(roots) {
     }
   }
   roots.forEach((r, i) => walk(r, i, true))
-  return { files, skipped }
+  return { files, skipped, unreadable }
 }
 
-/** 内容指纹：路径 + mtime + size 的 sha1，与 lib/fingerprint.mjs 同一约定。 */
+/** 内容指纹：路径 + mtime + size 的 sha1。本处不限文件数（24221 文件全量参与），与 lib/fingerprint.mjs 的 4000 上限约定不同，别混改。 */
 export function fingerprintOf(files) {
   const rows = files.map((f) => `${f.file}\0${f.mtimeMs}\0${f.size}`).sort()
   return `${crypto.createHash('sha1').update(rows.join('\n')).digest('hex')}:${rows.length}`
 }
 
 export function buildHostIndex(roots, { version = null } = {}) {
-  const { files, skipped } = listIndexFiles(roots)
+  const { files, skipped, unreadable } = listIndexFiles(roots)
   const symbols = new Map()
   for (let i = 0; i < files.length; i++) {
     let text
@@ -92,7 +97,7 @@ export function buildHostIndex(roots, { version = null } = {}) {
   const index = {
     version, builtAt: new Date().toISOString(), roots: [...roots],
     fingerprint: fingerprintOf(files), fileCount: files.length, symbolCount: symbols.size,
-    extensions: [...INDEX_EXTENSIONS], maxFileBytes: MAX_FILE_BYTES, skipped,
+    extensions: [...INDEX_EXTENSIONS], maxFileBytes: MAX_FILE_BYTES, skipped, unreadable,
     files: files.map((f) => f.file), symbols: {},
   }
   for (const [name, hits] of symbols) index.symbols[name] = { n: hits.length, f: hits.slice(0, KEEP_FILES) }
@@ -170,7 +175,7 @@ function directScan(index, symbol, evidenceFiles) {
 
 /** 查一个符号。命中给文件与行号证据，零命中给搜索范围规模，便于判断这个「无」有多硬。 */
 export function querySymbol(index, symbol, { evidenceFiles = EVIDENCE_FILES } = {}) {
-  const base = { filesScanned: index.fileCount, symbolCount: index.symbolCount, skippedFiles: index.skipped.length }
+  const base = { filesScanned: index.fileCount, symbolCount: index.symbolCount, skippedFiles: index.skipped.length, ...(index.unreadable?.length ? { unreadableDirs: index.unreadable.length } : {}) }
   // 一个文件都没扫到时不报「不存在」——搜索根坏了和符号真不存在是两件事
   if (!index.fileCount) return { ...base, status: SYMBOL_TEXT_PRESENCE.UNKNOWN, hitFiles: 0, evidence: [], mode: 'empty-scope' }
   if (!isIdentifierToken(symbol)) return { ...base, ...directScan(index, symbol, evidenceFiles) }
