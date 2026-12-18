@@ -388,6 +388,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   const rawList = discoverAllPlugins(args.dirs, { scanInstalled, scanWorkspace, envData, includeOfficial: args.includeOfficial })
   const asarPackages = listAsarDshPackages()
   const logFailures = new Map(), logFailuresByProfile = new Map(), logFailuresByDir = new Map(), logFailuresByDirByProfile = new Map()
+  let hostLogScanError = null
 
   if (scanInstalled) {
     let diagRuns = []
@@ -404,7 +405,11 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
         }
         for (const ie of r.inactiveEntries || []) { addF(logFailures, ie.package, ie.error || '未激活'); if (pf) addF(pf, ie.package, ie.error || '未激活') }
       }
-    } catch {}
+    } catch (err) {
+      // 宿主日志关联整块抛错时，旧实现把四个 Map 留空，等于宣称「宿主日志里没有任何失败」。
+      // 现在如实记下错误，由报告披露，不让读不到伪装成健康。
+      hostLogScanError = String(err?.message || err)
+    }
     const dshHome = envData?.dshDir || process.env.DSH_PFA_DSH_HOME || path.join(os.homedir(), '.dsh')
     const logProfs = [...new Set((envData.installedPlugins || []).map((g) => g.profile).filter(Boolean))]
     for (const [k, err] of logFailures) {
@@ -488,6 +493,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     total, healthy, warning, broken, hostVersion: hostInfo?.version || null, targetVersion: targetVer,
     desktopHostVersion: envData?.desktopApp?.hostVersion || null, targetVersionByPlatform: { app: envData?.desktopApp?.hostVersion || targetVer, web: targetVer },
     activeHostProcesses: (envData.runningProcesses || []).length,
+    hostLogScanError,
     cuaReadiness: envData?.cua?.verdict || 'unknown',
     cua: envData?.cua ? { verdict: envData.cua.verdict, supportedOs: envData.cua.supportedOs, hostReady: envData.cua.hostReady, cuaDefaultEnabled: envData.cua.cuaDefaultEnabled, uiCuaEnabled: envData.cua.uiCuaEnabled, uiCuaDisabled: envData.cua.uiCuaDisabled, cuaMcpProfile: envData.cua.cuaMcpProfile } : null,
     cache: auditCache.stats || null,

@@ -171,16 +171,24 @@ export function diagnoseActivation(targetDir, installedPlugins) {
   const entryReady = fs.existsSync(path.join(root, entryFile))
   const injects = extractInjects(root, entryFile)
   const perProfile = installedPlugins.map(({ profile, patchFile, patchEntries, globalPatchFile }) => {
-    const texts = [patchFile, globalPatchFile].filter(Boolean).map((f) => { try { return fs.readFileSync(f, 'utf8') } catch { return '' } })
-    return { profile, registered: patchEntries.some((e) => e.includes(pkg.name)), disabled: texts.some((t) => isDisabledInPatch(t, pkg.name)) }
+    const texts = [patchFile, globalPatchFile].filter(Boolean).map((f) => { try { return fs.readFileSync(f, 'utf8') } catch { return null } })
+    return { profile, registered: patchEntries.some((e) => e.includes(pkg.name)), disabled: texts.some((t) => t !== null && isDisabledInPatch(t, pkg.name)), patchTexts: texts.filter((t) => t !== null) }
   })
-  const pendingRisks = []
+  const pendingRisks = [], unreadableProfiles = []
   if (injects.length) {
-    for (const { profile, registered, disabled } of perProfile) {
+    for (const { profile, registered, disabled, patchTexts } of perProfile) {
       if (!registered || disabled) continue
-      let patchText = ''
-      try { patchText = fs.readFileSync(path.join(dshDir(), 'profiles', profile, 'cordis.patch.yml'), 'utf8') } catch {}
-      const avail = new Set(SERVICE_SIGNATURES.filter((s) => s.pattern.test(patchText)).map((s) => s.name))
+      let patchText = patchTexts.join('\n')
+      if (!patchText) {
+        try { patchText = fs.readFileSync(path.join(dshDir(), 'profiles', profile, 'cordis.patch.yml'), 'utf8') }
+        // 读不到补丁文本不能断言「这个 profile 没有提供方」：旧实现把读失败当空串，
+        // 于是每个带签名的强制注入都被报成缺提供方，verdict 被假阳性拉到 WARN。
+        catch { unreadableProfiles.push(profile); continue }
+      }
+      // 插件自己的条目不能算它所注入服务的提供方：签名是宽匹配（\bsessions\b、\btools\b、web|server），
+      // 名字里带 sessions / tools / web 的插件会被自己的条目喂成「已有提供方」，风险被静默漏掉。
+      const others = patchText.split(/(?=^\s*-\s)/m).filter((b) => !b.includes(pkg.name)).join('\n')
+      const avail = new Set(SERVICE_SIGNATURES.filter((s) => s.pattern.test(others)).map((s) => s.name))
       for (const inj of injects) {
         if (SERVICE_SIGNATURES.some((s) => s.name === inj) && !avail.has(inj)) {
           pendingRisks.push({ profile, service: inj, reason: `插件声明强制注入 "${inj}"，但该 profile 的组合里没有它的提供方特征`, solution: `确认宿主确实提供该服务，或改用弱依赖 ctx.get('${inj}') 探测降级` })
@@ -189,7 +197,7 @@ export function diagnoseActivation(targetDir, installedPlugins) {
     }
   }
   const verdict = !entryReady ? 'ERROR' : (pendingRisks.length || perProfile.every((p) => !p.registered)) ? 'WARN' : 'OK'
-  return { checked: true, package: pkg.name, entry: { file: entryFile, ready: entryReady }, injects, perProfile, pendingRisks, verdict }
+  return { checked: true, package: pkg.name, entry: { file: entryFile, ready: entryReady }, injects, perProfile: perProfile.map(({ patchTexts, ...rest }) => rest), pendingRisks, unreadableProfiles, verdict }
 }
 
 export function parseEtimeSeconds(etime) {

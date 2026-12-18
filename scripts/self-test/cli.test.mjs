@@ -149,3 +149,28 @@ test('P1：run.mjs 支持多目录批处理模式并输出 batch 汇总 JSON', (
   assert.ok(data.results.some((x) => x.plugin === 't-batch-a@1.0.0'))
   assert.ok(data.results.some((x) => x.plugin === 't-batch-b@1.0.0'))
 })
+
+test('回归：补丁文本读不到时不再误报「没有提供方」，改披露 unreadableProfiles', () => {
+  const dir = tmpPluginDir('act-unreadable')
+  const fakeHome = tmpPluginDir('fake-dsh-home-empty')
+  const prevHome = process.env.HOME, prevDsh = process.env.DSH_PFA_DSH_HOME
+  try {
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      name: 't-unreadable', version: '1.0.0', main: 'index.js',
+      peerDependencies: { '@deepseek-ai/dsh': '^0.2.3-alpha.4' },
+    }))
+    fs.writeFileSync(path.join(dir, 'index.js'), 'export const inject = ["sessions"]\nexport function apply(ctx) {}\n')
+    // 假家目录里没有 profiles，补丁文本两条路径都读不到；DSH_PFA_DSH_HOME 一并改掉，避免回落读到真实用户补丁
+    process.env.HOME = fakeHome
+    process.env.DSH_PFA_DSH_HOME = path.join(fakeHome, '.dsh')
+    const res = diagnoseActivation(dir, [{ profile: 'web', patchFile: path.join(fakeHome, 'nope', 'cordis.patch.yml'), patchEntries: ['t-unreadable'], globalPatchFile: null }])
+    assert.strictEqual(res.pendingRisks.length, 0, '读不到补丁文本不能断言该 profile 缺提供方')
+    assert.deepStrictEqual(res.unreadableProfiles, ['web'], '读不到的 profile 要如实披露')
+    assert.strictEqual(res.verdict, 'OK', '读不到不等于缺提供方，verdict 不应被假阳性拉到 WARN')
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    if (prevDsh === undefined) delete process.env.DSH_PFA_DSH_HOME
+    else process.env.DSH_PFA_DSH_HOME = prevDsh
+  }
+})

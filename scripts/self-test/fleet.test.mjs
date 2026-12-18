@@ -847,3 +847,40 @@ test('fix-peer-deps --installed：过滤核心库 schemastery 等非 DSH 插件�
   assert.strictEqual(parsed.fixable, 1, '仅应命中真正的 DSH 插件')
   assert.strictEqual(parsed.results[0].name, 'dsh-sample-plugin')
 })
+
+test('回归：git status 读不到时不给「工作区干净」，判 worktree-unknown 且不 ready', async () => {
+  const { checkPrBaseline, PR_BASELINE_STATES } = await import('../lib/pr-gate.mjs')
+  const { gitChildEnv } = await import('../lib/proc-env.mjs')
+  const env = gitChildEnv().env
+  const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+
+  const bare = tmpPluginDir('pr-lock-bare')
+  fs.rmSync(bare, { recursive: true, force: true })
+  fs.mkdirSync(bare, { recursive: true })
+  execFileSync('git', ['init', '--bare', bare], { env, stdio: 'ignore' })
+
+  const clone = tmpPluginDir('pr-lock-clone')
+  fs.rmSync(clone, { recursive: true, force: true })
+  execFileSync('git', ['clone', bare, clone], { env, stdio: 'ignore' })
+  git(clone, ['config', 'user.email', 'test@example.com'])
+  git(clone, ['config', 'user.name', 'Test'])
+  fs.writeFileSync(path.join(clone, 'package.json'), JSON.stringify({ name: 'pr-lock', version: '0.1.0', main: 'index.js' }))
+  git(clone, ['add', '.'])
+  git(clone, ['commit', '-m', 'init'])
+  git(clone, ['push', '-u', 'origin', 'HEAD'])
+
+  // 先确认同一份仓库在干净时给 ready，证明后面变化只来自 index.lock
+  assert.strictEqual(checkPrBaseline(clone, { npmVersionFetcher: () => '0.1.0' }).status, PR_BASELINE_STATES.READY)
+
+  // 制造「工作区状态读不到」：索引损坏时 git status 直接 fatal，remote 与 HEAD 仍可读
+  fs.writeFileSync(path.join(clone, '.git', 'index'), 'garbage-not-an-index')
+  const r = checkPrBaseline(clone, { npmVersionFetcher: () => '0.1.0' })
+  assert.strictEqual(r.status, PR_BASELINE_STATES.WORKTREE_UNKNOWN, '读不到工作区状态不能判 ready')
+  assert.strictEqual(r.ready, false, '读不到工作区状态不能给 ready')
+  assert.match(r.reason, /git status/)
+
+  // 离线模式同样不能退化成 offline-clean
+  const off = checkPrBaseline(clone, { offline: true })
+  assert.strictEqual(off.status, PR_BASELINE_STATES.WORKTREE_UNKNOWN)
+  assert.strictEqual(off.ready, false)
+})

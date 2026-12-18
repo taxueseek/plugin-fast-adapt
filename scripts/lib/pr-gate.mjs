@@ -16,6 +16,7 @@ export const PR_BASELINE_STATES = Object.freeze({
   NPM_AHEAD: 'npm-ahead',
   NO_REMOTE: 'no-remote',
   REMOTE_UNREACHABLE: 'remote-unreachable',
+  WORKTREE_UNKNOWN: 'worktree-unknown',
 })
 
 const SPAWN_SHELL = process.platform === 'win32'
@@ -99,7 +100,12 @@ function inspectGitState(pluginDir, { offline = false } = {}) {
     localHead = runGit(pluginDir, ['rev-parse', 'HEAD'], 3000)
   } catch { return { earlyReturn: { status: PR_BASELINE_STATES.NO_REMOTE, ready: false, reason: '缺少 origin 远端或无法解析 HEAD', action: null } } }
   let dirty = false
-  try { dirty = runGit(pluginDir, ['status', '--porcelain'], 3000).length > 0 } catch {}
+  try { dirty = runGit(pluginDir, ['status', '--porcelain'], 3000).length > 0 }
+  catch (err) {
+    // 读不到工作区状态不能当干净：git status 超时或被残缺 git 配置组打断时，
+    // 旧实现让 dirty 留 false，结论直接给 ready「工作区干净」，PR 基线守卫等于虚设。
+    return { earlyReturn: { status: PR_BASELINE_STATES.WORKTREE_UNKNOWN, ready: false, remote, localHead, reason: `无法读取工作区状态（git status 失败：${err?.message || err}），不能确认是否干净`, action: 'git status' } }
+  }
   let remoteHead = null
   if (!offline) {
     try { remoteHead = runGit(pluginDir, ['ls-remote', 'origin', 'HEAD'], 6000).split(/\s+/)[0] || null }
