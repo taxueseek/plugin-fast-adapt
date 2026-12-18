@@ -24,14 +24,18 @@ import { correlateRuns, describeRunKind } from '../run-log.mjs'
 const SCRIPTS = path.resolve(import.meta.dirname, '..')
 
 // ── 守卫的基线：在本节被 import 时（所有用例开跑之前）先数一遍 ──────────────
+// 读不到与没有是两回事：台账存在但读不出来时，前后两次都数成 0，守卫会静默通过。
 function countRealIndex() {
-  let total = 0
+  const state = { total: 0, blocked: [] }
   for (const root of realLogRoots()) {
+    const file = path.join(root, 'index.jsonl')
     try {
-      total += fs.readFileSync(path.join(root, 'index.jsonl'), 'utf8').split('\n').filter(Boolean).length
-    } catch {}
+      state.total += fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length
+    } catch (err) {
+      if (err?.code !== 'ENOENT') state.blocked.push(`${file}（${err?.code || err?.message}）`)
+    }
   }
-  return total
+  return state
 }
 const REAL_INDEX_BEFORE = countRealIndex()
 
@@ -297,5 +301,7 @@ test('运行日志：宿主内工具的记录带种类（体检→audit、环境
 // DSH_PFA_RUNS_DIR。任何一处漏了隔离，结果都是往用户真实台账里塞测试记录，
 // 而且提交前的钩子每跑一次就塞一次——这里用行数把它钉住。
 test('运行日志：整套自检没有往用户真实台账写入', () => {
-  assert.strictEqual(countRealIndex(), REAL_INDEX_BEFORE, '自检往真实运行日志写入了记录——检查新加的写入点是否继承了 DSH_PFA_RUNS_DIR 隔离')
+  const after = countRealIndex()
+  assert.deepStrictEqual(after.blocked, [], `真实台账读不到（${after.blocked.join(', ')}）——守卫自己失效了，这次核对不算数`)
+  assert.strictEqual(after.total, REAL_INDEX_BEFORE.total, '自检往真实运行日志写入了记录——检查新加的写入点是否继承了 DSH_PFA_RUNS_DIR 隔离')
 })

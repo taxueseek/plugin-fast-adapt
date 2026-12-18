@@ -10,6 +10,7 @@ import { isMainEntry } from './lib/main-entry.mjs'
 import { findUnknownFlag, usageError } from './lib/usage.mjs'
 
 const ADVICE = {
+  [CORRELATE_VERDICT.HOST_LOG_UNKNOWN]: '宿主日志读不到或一份都没有，无从核对——不能当「状态一致」；先确认宿主跑过、日志目录可读，再重跑',
   [CORRELATE_VERDICT.HOST_LOG_CLEAN]: '宿主日志无该插件的失败记录——状态一致，无事可做',
   [CORRELATE_VERDICT.HOST_LOG_CLEAN_SCAN_UNKNOWN]: '宿主日志无该插件的失败记录，但最近一次 run 没跑扫描（看 scan.reason）——代码侧未核查，不算一致',
   [CORRELATE_VERDICT.HOST_LOG_STALE]: '宿主日志的失败记录早于最近一次干净扫描——属历史遗留日志，重启宿主后如无新错即可忽略',
@@ -33,7 +34,9 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
     const clean = run.phases?.scan === STAGE_STATUS.OK && !(run.criticalOrHigh > 0)
     const unknown = run.phases?.scan !== STAGE_STATUS.OK
     const stale = hits.length > 0 && Number.isFinite(runMs) && hits.every((h) => h.mtimeMs > 0 && h.mtimeMs < runMs)
-    const verdict = !hits.length ? (unknown ? CORRELATE_VERDICT.HOST_LOG_CLEAN_SCAN_UNKNOWN : CORRELATE_VERDICT.HOST_LOG_CLEAN)
+    const hostLogUnavailable = Boolean(diag.dirError) || !diag.available
+    const verdict = hostLogUnavailable ? CORRELATE_VERDICT.HOST_LOG_UNKNOWN
+      : !hits.length ? (unknown ? CORRELATE_VERDICT.HOST_LOG_CLEAN_SCAN_UNKNOWN : CORRELATE_VERDICT.HOST_LOG_CLEAN)
       : clean ? (stale ? CORRELATE_VERDICT.HOST_LOG_STALE : CORRELATE_VERDICT.LOG_HIT_SCAN_CLEAN) : CORRELATE_VERDICT.LOG_HIT_SCAN_HIT
     return {
       plugin: name,
@@ -41,7 +44,7 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
       hostLogHits: hits, verdict, advice: ADVICE[verdict],
     }
   })
-  return { logsDir, runsConsidered: runs.length, plugins, host: { verdict: diag.verdict, signalSummary: diag.signalSummary } }
+  return { logsDir, runsConsidered: runs.length, plugins, host: { verdict: diag.verdict, signalSummary: diag.signalSummary, available: diag.available, scanned: diag.scanned, truncated: diag.truncated, dirError: diag.dirError } }
 }
 
 export function printDoctorText(report) {

@@ -134,23 +134,18 @@ test('P0：env-doctor SERVICE_SIGNATURES 覆盖 0.2.3-alpha.4 sessions 服务静
 test('P1：run.mjs 支持多目录批处理模式并输出 batch 汇总 JSON', () => {
   const d1 = tmpPluginDir('batch-a')
   const d2 = tmpPluginDir('batch-b')
-  try {
-    for (const [d, name] of [[d1, 't-batch-a'], [d2, 't-batch-b']]) {
-      fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.js', dsh: {} }))
-      fs.writeFileSync(path.join(d, 'index.js'), 'export function apply() {}\n')
-    }
-    const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'run.mjs'), d1, d2, '--offline', '--no-typecheck', '--no-log', '--no-smoke', '--compact'], { encoding: 'utf8' })
-    assert.strictEqual(r.status, 0, `批处理应通过，实际 stderr=${r.stderr}`)
-    const data = JSON.parse(r.stdout)
-    assert.strictEqual(data.batch, true)
-    assert.strictEqual(data.count, 2)
-    assert.strictEqual(data.passed, 2)
-    assert.strictEqual(data.failed, 0)
-    assert.strictEqual(data.results.length, 2)
-    assert.ok(data.results.some((x) => x.plugin === 't-batch-a@1.0.0'))
-    assert.ok(data.results.some((x) => x.plugin === 't-batch-b@1.0.0'))
-  } finally {
-    fs.rmSync(d1, { recursive: true, force: true })
-    fs.rmSync(d2, { recursive: true, force: true })
+  for (const [d, name] of [[d1, 't-batch-a'], [d2, 't-batch-b']]) {
+    fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.js', dsh: {} }))
+    fs.writeFileSync(path.join(d, 'index.js'), 'export function apply() {}\n')
   }
+  const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'run.mjs'), d1, d2, '--offline', '--no-typecheck', '--no-log', '--no-smoke', '--compact'], { encoding: 'utf8' })
+  assert.strictEqual(r.status, 0, `批处理应通过，实际 stderr=${r.stderr}`)
+  const data = JSON.parse(r.stdout)
+  assert.strictEqual(data.batch, true)
+  assert.strictEqual(data.count, 2)
+  assert.strictEqual(data.passed, 2)
+  assert.strictEqual(data.failed, 0)
+  assert.strictEqual(data.results.length, 2)
+  assert.ok(data.results.some((x) => x.plugin === 't-batch-a@1.0.0'))
+  assert.ok(data.results.some((x) => x.plugin === 't-batch-b@1.0.0'))
 })

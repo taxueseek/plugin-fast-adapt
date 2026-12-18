@@ -12,8 +12,9 @@ export const SYMBOL_TEXT_PRESENCE = Object.freeze({ TEXT_PRESENT: 'text-present'
 export const CHECK_VERDICT = Object.freeze({ PASS: 'pass', FAIL: 'fail', SKIP: 'skip', UNKNOWN: 'unknown', WARN: 'warn' })
 export const GHOST_HOST_VERDICT = Object.freeze({ OK: 'ok', STALE: 'stale', NO_RUNNING_HOST: 'no-running-host', UNKNOWN: 'unknown' })
 export const ACTIVATION_VERDICT = Object.freeze({ OK: 'OK', WARN: 'WARN', ERROR: 'ERROR', NOT_APPLICABLE: 'N/A' })
-export const LOG_DOCTOR_VERDICT = Object.freeze({ CLEAN: 'clean', WARNINGS: 'warnings', HOST_FAILURE: 'host-failure' })
+export const LOG_DOCTOR_VERDICT = Object.freeze({ CLEAN: 'clean', WARNINGS: 'warnings', HOST_FAILURE: 'host-failure', UNKNOWN: 'unknown' })
 export const CORRELATE_VERDICT = Object.freeze({
+  HOST_LOG_UNKNOWN: 'host-log-unknown',
   HOST_LOG_CLEAN: 'host-log-clean',
   HOST_LOG_CLEAN_SCAN_UNKNOWN: 'host-log-clean-scan-unknown',
   HOST_LOG_STALE: 'host-log-stale',

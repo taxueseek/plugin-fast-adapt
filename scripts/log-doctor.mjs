@@ -27,9 +27,19 @@ const SIGNALS = [
   { id: 'missing-entry-artifact', re: /client bundles not found|entry_resolution/, action: '插件产物缺失：先构建（pnpm run build）再挂载。' },
 ]
 
-export function listLogFiles(logsDir = DEFAULT_LOGS_DIR, { limit = 10, pattern = null } = {}) {
-  let entries = []
-  try { entries = fs.readdirSync(logsDir, { withFileTypes: true }) } catch { return [] }
+/**
+ * 读日志目录：区分「读不到」与「读到但为空」。
+ * 旧实现 catch 掉异常直接返回空数组，于是「目录不存在 / 无权限」与「目录里没有日志」
+ * 长得一模一样，诊断结论一律给 clean——把没读到当成没有，是本仓反复出现的同一根因
+ * （seams 扫到 300 个文件就报 absent、fleet 目录解析不到硬造 100 分）。
+ */
+export function readLogDir(logsDir) {
+  try { return { entries: fs.readdirSync(logsDir, { withFileTypes: true }), error: null } }
+  catch (err) { return { entries: [], error: err?.code || String(err?.message || err) } }
+}
+
+function collectLogFiles(logsDir, pattern) {
+  const { entries, error } = readLogDir(logsDir)
   const pat = pattern ? new RegExp(pattern) : null
   const files = entries
     .filter((e) => e.isFile() && e.name.endsWith('.log') && !CRASH_REPORT_NAME.test(e.name) && (!pat || pat.test(e.name)))
@@ -40,6 +50,11 @@ export function listLogFiles(logsDir = DEFAULT_LOGS_DIR, { limit = 10, pattern =
       return { file: e.name, path: full, mtimeMs: st?.mtimeMs ?? 0, size: st?.size ?? 0 }
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return { files, error }
+}
+
+export function listLogFiles(logsDir = DEFAULT_LOGS_DIR, { limit = 10, pattern = null } = {}) {
+  const { files } = collectLogFiles(logsDir, pattern)
   return limit ? files.slice(0, limit) : files
 }
 
@@ -196,7 +211,9 @@ export function parseStartupLog(text) {
 }
 
 export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = null, crashDir = DEFAULT_CRASH_DIR, allHistory = false } = {}) {
-  const files = listLogFiles(logsDir, { limit, pattern }), runs = [], signalCounts = new Map(), signalLogs = new Map()
+  const { files: allFiles, error: dirError } = collectLogFiles(logsDir, pattern)
+  const files = limit ? allFiles.slice(0, limit) : allFiles
+  const runs = [], signalCounts = new Map(), signalLogs = new Map()
   const countSignals = (sigs, file) => { for (const s of sigs) { signalCounts.set(s.id, (signalCounts.get(s.id) || 0) + 1); (signalLogs.get(s.id) || (signalLogs.set(s.id, []), signalLogs.get(s.id))).push(file) } }
   const signalsIn = (text) => SIGNALS.filter((s) => s.re.test(text)).map(({ id, action }) => ({ id, action }))
 
@@ -227,9 +244,17 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
   const signalSummary = [...signalCounts.entries()]
     .map(([id, count]) => ({ id, count, action: SIGNALS.find((s) => s.id === id)?.action || null, logs: signalLogs.get(id) || [] }))
     .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id))
-  const verdict = !signalSummary.length && !crashReports.length ? LOG_DOCTOR_VERDICT.CLEAN
-    : (crashReports.length > 0 || signalSummary.some((r) => ['port-in-use', 'undeclared-inject', 'inactive-required-service', 'incompatible-bundle', 'entry-not-activate', 'package-subpath-not-exported'].includes(r.id))) ? LOG_DOCTOR_VERDICT.HOST_FAILURE : LOG_DOCTOR_VERDICT.WARNINGS
-  return { logsDir, scanned: files.length, runs, crashDir, crashReports, signalSummary, verdict }
+  const HOST_FAILURE_SIGNALS = ['port-in-use', 'undeclared-inject', 'inactive-required-service', 'incompatible-bundle', 'entry-not-activate', 'package-subpath-not-exported']
+  // 有证据先按证据判；一条证据都没有时，「读不到日志」与「日志里没有东西」都算 unknown，
+  // 只有真的读到日志且里面没有信号才是 clean。
+  const verdict = (crashReports.length > 0 || signalSummary.some((r) => HOST_FAILURE_SIGNALS.includes(r.id))) ? LOG_DOCTOR_VERDICT.HOST_FAILURE
+    : signalSummary.length ? LOG_DOCTOR_VERDICT.WARNINGS
+    : (dirError || !allFiles.length) ? LOG_DOCTOR_VERDICT.UNKNOWN
+    : LOG_DOCTOR_VERDICT.CLEAN
+  return {
+    logsDir, scanned: files.length, available: allFiles.length, truncated: allFiles.length > files.length, dirError,
+    runs, crashDir, crashReports, signalSummary, verdict,
+  }
 }
 
 if (isMainEntry(import.meta.url)) {
@@ -244,7 +269,9 @@ if (isMainEntry(import.meta.url)) {
     allHistory: Boolean(flags['all-history']),
   })
   printJson(report)
-  process.stderr.write(`\n日志目录: ${report.logsDir}（扫 ${report.scanned} 份）\n结论: ${report.verdict}\n`)
+  const windowNote = report.truncated ? `，目录里共 ${report.available} 份，只读了最近 ${report.scanned} 份` : ''
+  const errNote = report.dirError ? `，目录读不到（${report.dirError}）` : ''
+  process.stderr.write(`\n日志目录: ${report.logsDir}（扫 ${report.scanned} 份${windowNote}${errNote}）\n结论: ${report.verdict}\n`)
   for (const run of report.runs) {
     if (!run.isStartup) continue
     const when = run.meta?.timestamp || new Date(run.mtimeMs).toISOString()

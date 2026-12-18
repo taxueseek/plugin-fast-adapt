@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { test } from './harness.mjs'
+import { test, writeTree } from './harness.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..')
 
@@ -220,18 +220,12 @@ test('插件形态：Config.defaultTarget / autoHealDryRun 接线生效，fleet 
   let provided = null
   apply({ provide: (n, s) => { if (n === 'fastAdapt') provided = s }, tools: { register() { return () => {} } }, get() { return null }, on() { return () => {} } }, { defaultTarget: '0.3.0-rc.2', autoHealDryRun: true })
   assert.strictEqual(typeof provided.heal, 'function', '服务应暴露 heal（受 autoHealDryRun 约束）')
-  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const dir = mkdtempSync(join(tmpdir(), 'pfa-config-wire-'))
-  try {
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'config-wire-demo', version: '1.0.0', main: 'index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.1.0' } }))
-    writeFileSync(join(dir, 'index.js'), 'export function apply() {}\n')
-    const report = provided.audit(dir)
-    assert.ok(report.findings.some((f) => /peer 窗口/.test(f.title)), 'defaultTarget 应流入 audit 的 peer 窗口判定')
-    const found = provided.fleet([dir])
-    assert.ok(Array.isArray(found) && found.includes(dir), 'fleet 服务应接受目录数组并返回发现结果')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  const dir = writeTree({
+    'package.json': JSON.stringify({ name: 'config-wire-demo', version: '1.0.0', main: 'index.js', peerDependencies: { '@deepseek-ai/dsh': '^0.1.0' } }),
+    'index.js': 'export function apply() {}\n',
+  }, 'config-wire')
+  const report = provided.audit(dir)
+  assert.ok(report.findings.some((f) => /peer 窗口/.test(f.title)), 'defaultTarget 应流入 audit 的 peer 窗口判定')
+  const found = provided.fleet([dir])
+  assert.ok(Array.isArray(found) && found.includes(dir), 'fleet 服务应接受目录数组并返回发现结果')
 })

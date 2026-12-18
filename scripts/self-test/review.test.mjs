@@ -228,7 +228,6 @@ test('run 默认模式：账本直通与版本跃迁都不污染 stdout', () => 
   const jump = run('0.0.0')
   assert.doesNotThrow(() => JSON.parse(jump.stdout), '版本跃迁时 stdout 仍应是纯 JSON')
   assert.ok(String(jump.stderr).includes('版本跃迁'), '版本跃迁提示应走 stderr')
-  fs.rmSync(runsDir, { recursive: true, force: true })
 })
 
 test('原生 DSH 插件入口：lib/index.js 服务契约成立', () => {
@@ -352,42 +351,37 @@ test('run-log --pr-draft：脱敏输出 doc-gap 与 package.json 建议', async 
 test('run --compact：包含小写 critical/high 的 code-scan 阻断项', () => {
   const dir = tmpPluginDir('compact-scan-blocker')
   const cacheDir = tmpPluginDir('compact-scan-cache')
-  try {
-    fs.writeFileSync(
-      path.join(dir, 'package.json'),
-      JSON.stringify({
-        name: 'compact-scan-blocker',
-        version: '1.0.0',
-        main: 'index.js',
-        peerDependencies: { '@deepseek-ai/dsh': '^0.2.1' },
-      }),
-    )
-    fs.writeFileSync(path.join(dir, 'index.js'), "import x from '@deepseek-ai/dsh-nonexistent-removed'\nexport function apply() { return x }\n")
-    // 预置本地分支快照与缓存元数据，零外网且必出 deterministic critical scan 命中
-    const snapDir = path.join(cacheDir, 'harness-guides-branch', 'docs', 'upgrade-guide', 'v0.2.2', 'removed')
-    fs.mkdirSync(snapDir, { recursive: true })
-    fs.writeFileSync(path.join(snapDir, 'guide.md'), '# Breaking\n\n## Change\n\nRemoved `@deepseek-ai/dsh-nonexistent-removed`.\n')
-    fs.writeFileSync(path.join(cacheDir, 'harness-guides-branch', '.pfa-snapshot.json'), JSON.stringify({ commit: 'test', fetchedAt: Date.now(), branch: 'master' }))
-    fs.writeFileSync(path.join(cacheDir, 'npm-metadata.json'), JSON.stringify({ fetchedAt: Date.now(), data: { 'dist-tags': { latest: '0.2.2' } } }))
+  fs.writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'compact-scan-blocker',
+      version: '1.0.0',
+      main: 'index.js',
+      peerDependencies: { '@deepseek-ai/dsh': '^0.2.1' },
+    }),
+  )
+  fs.writeFileSync(path.join(dir, 'index.js'), "import x from '@deepseek-ai/dsh-nonexistent-removed'\nexport function apply() { return x }\n")
+  // 预置本地分支快照与缓存元数据，零外网且必出 deterministic critical scan 命中
+  const snapDir = path.join(cacheDir, 'harness-guides-branch', 'docs', 'upgrade-guide', 'v0.2.2', 'removed')
+  fs.mkdirSync(snapDir, { recursive: true })
+  fs.writeFileSync(path.join(snapDir, 'guide.md'), '# Breaking\n\n## Change\n\nRemoved `@deepseek-ai/dsh-nonexistent-removed`.\n')
+  fs.writeFileSync(path.join(cacheDir, 'harness-guides-branch', '.pfa-snapshot.json'), JSON.stringify({ commit: 'test', fetchedAt: Date.now(), branch: 'master' }))
+  fs.writeFileSync(path.join(cacheDir, 'npm-metadata.json'), JSON.stringify({ fetchedAt: Date.now(), data: { 'dist-tags': { latest: '0.2.2' } } }))
 
-    let stdout = ''
-    try {
-      stdout = execFileSync(
-        process.execPath,
-        [path.join(SCRIPTS, 'run.mjs'), dir, '--target', '0.2.2', '--no-clone', '--no-smoke', '--no-typecheck', '--no-log', '--compact'],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DSH_PFA_CACHE_DIR: cacheDir } },
-      )
-    } catch (err) {
-      stdout = err.stdout || ''
-    }
-    const parsed = JSON.parse(stdout)
-    assert.ok(Array.isArray(parsed.blockers), '应输出 blockers 数组')
-    assert.strictEqual(parsed.verdict, 'FAIL', '命中已移除包时 compact verdict 必须为 FAIL')
-    assert.ok(parsed.blockers.some((b) => b.source === 'scan'), 'FAIL 时 blockers 必须包含小写 critical/high 的 scan 命中')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-    fs.rmSync(cacheDir, { recursive: true, force: true })
+  let stdout = ''
+  try {
+    stdout = execFileSync(
+      process.execPath,
+      [path.join(SCRIPTS, 'run.mjs'), dir, '--target', '0.2.2', '--no-clone', '--no-smoke', '--no-typecheck', '--no-log', '--compact'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DSH_PFA_CACHE_DIR: cacheDir } },
+    )
+  } catch (err) {
+    stdout = err.stdout || ''
   }
+  const parsed = JSON.parse(stdout)
+  assert.ok(Array.isArray(parsed.blockers), '应输出 blockers 数组')
+  assert.strictEqual(parsed.verdict, 'FAIL', '命中已移除包时 compact verdict 必须为 FAIL')
+  assert.ok(parsed.blockers.some((b) => b.source === 'scan'), 'FAIL 时 blockers 必须包含小写 critical/high 的 scan 命中')
 })
 
 test('env-doctor：checkNodeRuntime 只按宿主 engines.node 校验', () => {

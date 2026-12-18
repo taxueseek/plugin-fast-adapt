@@ -631,3 +631,61 @@ export function apply(ctx) {
   assert.match(smoke.error, /legacy_tool\.output\.render/)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+// ── 读不到不等于没有（2026-12-18：同一根因的第四处）─────────────────────────
+// 旧实现里日志目录读不到时 listLogFiles 把异常吞成空数组，诊断给 clean；
+// run-log doctor 拿不到宿主日志，每个插件都判 host-log-clean「状态一致」。
+// 与 seams 扫到 300 个文件就报 absent、fleet 目录解析不到硬造 100 分同根因：
+// 把「没读到」当成「没有」。现在读不到与「读到但一份都没有」都判 unknown，并披露读取窗口。
+
+test('log-doctor：日志目录读不到 → unknown 并带 dirError，不给 clean', () => {
+  const report = diagnoseLogs({ logsDir: path.join(mkTmp('missing-logs'), 'nope'), crashDir: path.join(os.tmpdir(), 'pfa-no-crash') })
+  assert.strictEqual(report.verdict, LOG_DOCTOR_VERDICT.UNKNOWN, '读不到日志不能判干净')
+  assert.ok(report.dirError, '要披露读不到的原因')
+  assert.strictEqual(report.available, 0)
+})
+
+test('log-doctor：目录可读但一份日志都没有 → unknown，不给 clean', () => {
+  const dir = mkTmp('empty-logs')
+  const report = diagnoseLogs({ logsDir: dir, crashDir: path.join(dir, 'no-crash') })
+  assert.strictEqual(report.verdict, LOG_DOCTOR_VERDICT.UNKNOWN)
+  assert.strictEqual(report.dirError, null)
+  assert.strictEqual(report.available, 0)
+})
+
+test('log-doctor：读到日志且无信号 → clean；只读了一部分要披露 available 与 truncated', () => {
+  const dir = mkTmp('window-logs')
+  for (let i = 0; i < 7; i++) fs.writeFileSync(path.join(dir, `dsh-web-${i}.log`), 'dsh web: http://127.0.0.1:3080/\n')
+  const report = diagnoseLogs({ logsDir: dir, limit: 3, crashDir: path.join(dir, 'no-crash') })
+  assert.strictEqual(report.verdict, LOG_DOCTOR_VERDICT.CLEAN)
+  assert.strictEqual(report.scanned, 3)
+  assert.strictEqual(report.available, 7)
+  assert.strictEqual(report.truncated, true, '只读了一部分要如实披露')
+})
+
+test('run-log doctor：宿主日志读不到 → 插件结论 host-log-unknown，不给「状态一致」', () => {
+  const runsDir = mkTmp('correlate-unknown-runs')
+  const prevRuns = process.env.DSH_PFA_RUNS_DIR
+  process.env.DSH_PFA_RUNS_DIR = runsDir
+  try {
+    writeRunLog({
+      kind: RUN_KIND.RUN,
+      time: new Date().toISOString(),
+      plugin: { name: 'dsh-quiet', version: '1.0.0' },
+      phases: { scan: 'ok', smoke: 'ok', typecheck: 'ok', realSmoke: null },
+      findings: 0,
+      criticalOrHigh: 0,
+      auditScore: 100,
+      tool: {},
+    }, { toolDir: null })
+    const report = correlateRuns({ logsDir: path.join(runsDir, 'no-such-logs'), limit: 10 })
+    assert.strictEqual(report.host.verdict, LOG_DOCTOR_VERDICT.UNKNOWN)
+    assert.ok(report.host.dirError, '宿主侧要披露读不到')
+    const row = report.plugins.find((p) => p.plugin === 'dsh-quiet')
+    assert.ok(row, '应有该插件的行')
+    assert.strictEqual(row.verdict, CORRELATE_VERDICT.HOST_LOG_UNKNOWN, '没有宿主日志不能判「状态一致」')
+  } finally {
+    if (prevRuns === undefined) delete process.env.DSH_PFA_RUNS_DIR
+    else process.env.DSH_PFA_RUNS_DIR = prevRuns
+  }
+})

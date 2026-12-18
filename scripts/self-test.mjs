@@ -84,6 +84,7 @@ import './self-test/cli-contract.test.mjs'
 import './self-test/lexer.test.mjs'
 import './self-test/dsh-030-adapt.test.mjs'
 import './self-test/host-index.test.mjs'
+import './self-test/harness-discipline.test.mjs'
 // 本节放最后：里面的守卫要等前面所有用例跑完才核对真实台账有没有被写。
 import './self-test/runlog.test.mjs'
 process.stderr.write('plugin-fast-adapt 自检\n\n')
@@ -1251,26 +1252,21 @@ function makeGuideRoot() {
 test('指南出处锚点：loadGuides 带文件与标题行号，findings 原样携带', () => {
   const root = makeGuideRoot()
   const plugin = makeFixture()
-  try {
-    const guides = loadGuides(root, 'v0.2.1-alpha.2')
-    assert.strictEqual(guides.length, 1, '夹具指南应被加载')
-    assert.strictEqual(guides[0].guideFile, 'v0.2.1-alpha.2/topic-anchor-fixture/guide.md')
-    assert.strictEqual(guides[0].titleLine, 5, '标题应在 frontmatter 后的第 5 行')
+  const guides = loadGuides(root, 'v0.2.1-alpha.2')
+  assert.strictEqual(guides.length, 1, '夹具指南应被加载')
+  assert.strictEqual(guides[0].guideFile, 'v0.2.1-alpha.2/topic-anchor-fixture/guide.md')
+  assert.strictEqual(guides[0].titleLine, 5, '标题应在 frontmatter 后的第 5 行')
 
-    const r = scanPluginFromGuideRoot(plugin, root, {
-      localVersion: '0.2.1-alpha.1',
-      targetVersion: '0.2.1-alpha.2',
-      hostInfo: null,
-      verifyHost: false,
-    })
-    assert.ok(r.findings.length >= 1, '夹具插件的 installBundle 应命中')
-    for (const f of r.findings) {
-      assert.strictEqual(f.guideFile, 'v0.2.1-alpha.2/topic-anchor-fixture/guide.md', 'findings 应带指南文件锚点')
-      assert.strictEqual(f.guideLine, 5, 'findings 应带标题行号')
-    }
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-    fs.rmSync(plugin, { recursive: true, force: true })
+  const r = scanPluginFromGuideRoot(plugin, root, {
+    localVersion: '0.2.1-alpha.1',
+    targetVersion: '0.2.1-alpha.2',
+    hostInfo: null,
+    verifyHost: false,
+  })
+  assert.ok(r.findings.length >= 1, '夹具插件的 installBundle 应命中')
+  for (const f of r.findings) {
+    assert.strictEqual(f.guideFile, 'v0.2.1-alpha.2/topic-anchor-fixture/guide.md', 'findings 应带指南文件锚点')
+    assert.strictEqual(f.guideLine, 5, 'findings 应带标题行号')
   }
 })
 
@@ -1296,54 +1292,44 @@ function makeFakeHost() {
 test('seams：包名查询给双源结论——一致已移除 / 宿主仍在报分歧依据 / 无记录看宿主', () => {
   const root = makeGuideRoot()
   const { nm, hostInfo } = makeFakeHost()
-  try {
-    // 指南声称移除 + 宿主实测没有 → 一致
-    const a = querySeams('@deepseek-ai/dsh-settings', { guideRoot: root, hostInfo })
-    assert.strictEqual(a.conclusion.verdict, 'agree-removed')
-    assert.strictEqual(a.hostEvidence.status, 'absent')
-    assert.ok(a.guideEvidence.some((e) => e.kind === 'removed-package'))
-    // 指南无记录 + 宿主里有（裸 dsh-* 名归一到 @deepseek-ai/ scope 再查）
-    const b = querySeams('dsh-tools', { guideRoot: root, hostInfo })
-    assert.strictEqual(b.hostEvidence.status, 'present', '裸 dsh-tools 应按套件包名查宿主')
-    assert.strictEqual(b.conclusion.verdict, 'host-present-no-guide-record')
-    assert.strictEqual(
-      b.hostEvidence.checkedWhere,
-      path.join(nm, '@deepseek-ai', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools'),
-      '套件子包要解析到主包内部 node_modules 下的真实位置',
-    )
-    // 全写 @scope/name 与裸名同解（作用域目录已含 scope，不能拼两次）
-    const b2 = querySeams('@deepseek-ai/dsh-tools', { guideRoot: root, hostInfo })
-    assert.strictEqual(b2.hostEvidence.status, 'present', '全写包名应与裸名同解')
-    assert.strictEqual(b2.hostEvidence.checkedWhere, b.hostEvidence.checkedWhere, '两种写法解析到同一位置')
-    // 指南无记录 + 宿主也没有
-    const c = querySeams('dsh-never-existed', { guideRoot: root, hostInfo })
-    assert.strictEqual(c.hostEvidence.status, 'absent')
-    assert.strictEqual(c.conclusion.verdict, 'host-absent-no-guide-record')
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-    fs.rmSync(nm, { recursive: true, force: true })
-  }
+  // 指南声称移除 + 宿主实测没有 → 一致
+  const a = querySeams('@deepseek-ai/dsh-settings', { guideRoot: root, hostInfo })
+  assert.strictEqual(a.conclusion.verdict, 'agree-removed')
+  assert.strictEqual(a.hostEvidence.status, 'absent')
+  assert.ok(a.guideEvidence.some((e) => e.kind === 'removed-package'))
+  // 指南无记录 + 宿主里有（裸 dsh-* 名归一到 @deepseek-ai/ scope 再查）
+  const b = querySeams('dsh-tools', { guideRoot: root, hostInfo })
+  assert.strictEqual(b.hostEvidence.status, 'present', '裸 dsh-tools 应按套件包名查宿主')
+  assert.strictEqual(b.conclusion.verdict, 'host-present-no-guide-record')
+  assert.strictEqual(
+    b.hostEvidence.checkedWhere,
+    path.join(nm, '@deepseek-ai', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools'),
+    '套件子包要解析到主包内部 node_modules 下的真实位置',
+  )
+  // 全写 @scope/name 与裸名同解（作用域目录已含 scope，不能拼两次）
+  const b2 = querySeams('@deepseek-ai/dsh-tools', { guideRoot: root, hostInfo })
+  assert.strictEqual(b2.hostEvidence.status, 'present', '全写包名应与裸名同解')
+  assert.strictEqual(b2.hostEvidence.checkedWhere, b.hostEvidence.checkedWhere, '两种写法解析到同一位置')
+  // 指南无记录 + 宿主也没有
+  const c = querySeams('dsh-never-existed', { guideRoot: root, hostInfo })
+  assert.strictEqual(c.hostEvidence.status, 'absent')
+  assert.strictEqual(c.conclusion.verdict, 'host-absent-no-guide-record')
 })
 
 test('seams：符号查询给宿主文本弱证据与迁移目标档', () => {
   const root = makeGuideRoot()
   const { nm, hostInfo } = makeFakeHost()
-  try {
-    const member = querySeams('installBundle', { guideRoot: root, hostInfo })
-    assert.ok(member.guideEvidence.some((e) => e.kind === 'changed-member'), 'installBundle 应是 changed-member 锚点')
-    assert.strictEqual(member.hostEvidence.status, 'text-present', '宿主主包源码应有文本命中')
-    assert.ok(member.hostEvidence.caveat.includes('弱证据'), '文本证据要如实标注强度')
+  const member = querySeams('installBundle', { guideRoot: root, hostInfo })
+  assert.ok(member.guideEvidence.some((e) => e.kind === 'changed-member'), 'installBundle 应是 changed-member 锚点')
+  assert.strictEqual(member.hostEvidence.status, 'text-present', '宿主主包源码应有文本命中')
+  assert.ok(member.hostEvidence.caveat.includes('弱证据'), '文本证据要如实标注强度')
 
-    const introduced = querySeams('modernEntryWay', { guideRoot: root, hostInfo })
-    assert.strictEqual(introduced.conclusion.verdict, 'introduced', '迁移目标应识别为 introduced')
+  const introduced = querySeams('modernEntryWay', { guideRoot: root, hostInfo })
+  assert.strictEqual(introduced.conclusion.verdict, 'introduced', '迁移目标应识别为 introduced')
 
-    // 探不到宿主时不伪造：guide 有声称、host 无从实测 → unverified 而非 agree
-    const unverified = querySeams('@deepseek-ai/dsh-settings', { guideRoot: root, hostInfo: null })
-    assert.strictEqual(unverified.conclusion.verdict, 'guide-claim-unverified')
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-    fs.rmSync(nm, { recursive: true, force: true })
-  }
+  // 探不到宿主时不伪造：guide 有声称、host 无从实测 → unverified 而非 agree
+  const unverified = querySeams('@deepseek-ai/dsh-settings', { guideRoot: root, hostInfo: null })
+  assert.strictEqual(unverified.conclusion.verdict, 'guide-claim-unverified')
 })
 
 test('runlog 旧 ~/.cache 台账一次性搬迁到新根；新根非空不动、无旧根无操作', () => {
@@ -1502,7 +1488,6 @@ test('sync-skill 提交命令建议：git 仓给只 add 同步路径的命令，
   )
   assert.ok(/同步独立仓 [0-9a-f]{7,}/.test(cmd), 'commit 主题应带真源短 commit')
   fs.rmSync(tool, { recursive: true, force: true })
-  fs.rmSync(mirror, { recursive: true, force: true })
 
 })
 
