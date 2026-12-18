@@ -89,9 +89,30 @@
 - **Node 与 React 按具体版本阈值猜能力**。Node 在宿主 `engines.node` 缺失时回退到 `0.2.3-alpha.1` 阈值，React 19 审计回退到 `0.2.3-alpha.2` 阈值；桌面 APP 与 npm 宿主错位、未来版本或跳过中间版本时会误报。修法=新增 `lib/host-capabilities.mjs`，Node 只读宿主 `engines.node`，React 从 `dsh-web-frontend` 依赖声明提取主版本与最低兼容版本，ToolRegistry 从 `dsh-tools` 类型/源码读取方法，客户端静态模块从 Web 前端 bundle 的 `__ModuleLoader__.load({id})` 与模块表键提取；APP 通过 asar 只读文件表与文件内容走同一探测逻辑。能力缺失返回 unknown，不再按版本猜。回归=Node 无引擎声明时 unknown、React 18/19 与任意版本号交叉验证、ToolRegistry 四方法、客户端静态模块两种 bundle 写法。
 - **根目录 `client.js` 未被识别为客户端文件**。旧正则只匹配 `client/` 目录或 `*.client.js`，根目录 `client.js` 走 Node 包物理存在性检查，导致浏览器静态模块被误报缺失。修法=客户端文件形态补根目录 `client.js`/`web.js`/`ui.js`。回归=`review.test.mjs` 的 `dsh-client-store` 用例。
 
+## 2026-12-19 实机误报收口（十一处，回归用例在 scripts/self-test/ 各小节）
+
+来源是对本机真实集群的逐条核对（三路子代理均因模型繁忙失败，改由主代理自审）。基线：巡检 71 条里高危 10、需优化 45、健康 16。修后同机 61 条里高危 3、需优化 43、健康 13、未体检 2。剩下的三条高危逐条核对成立：桌面端 `@deepseek-ai/dsh-hooks-claude-code` 引用的 `dsh-hook-protocol` 确实无处可解析；`@linxin666/dsh-client-ui-task-board` 用 `globalThis.__dshTaskboardApplied` 防重复挂载，按上游原文确属全局旁路。
+
+- **测试文件进了常设规则**。`@linxin666/dsh-pet` 随包发布 `src/client/renderers/live2d/runtime.test.ts`，测试里给 `window.__dshPetLive2d` 赋 mock 被判两条 HIGH，standards 0 分、整个插件高危。判据见 `heuristics.md` 第九节第 1 条。回归=`standards.test.mjs`「规则不扫测试文件」。
+- **宿主包面缺包没查插件侧能否解析**。web 端 `@deepseek-ai/dsh-hooks-claude-code` 引用的 `@deepseek-ai/dsh-hook-protocol` 装在同 profile 的 `node_modules` 里、插件正常运行，却被判 HIGH 高危。判据=先沿 Node 解析规则逐级向上找，找得到降 INFO。回归=`fleet.test.mjs`「宿主包面缺包时先查插件侧能否解析」。
+- **spawn 子进程垫片被套用热重载规则**。`dsh-agy-link` 的 `dist/mcp-sanitize.mjs` 由 `dist/index.js` 按文件名落盘后拉起，在子进程里挂 SIGINT 与 SIGTERM，被判 HIGH「外部生命周期资源未闭环注销」。判据见第九节第 3 条。回归=`standards.test.mjs`「标了 separateProcess 的 spawn 垫片」与 `fleet.test.mjs`「按文件名被 child_process 调用方引用」。
+- **一处共享状态记成三条 HIGH**。task-board 的同一个全局变量读一次写两次，三条 HIGH 把 standards 扣到 55。判据=按标识符归并，其余行进 `alsoLines`。回归=`standards.test.mjs`「同一处共享状态只记一条」。
+- **开发依赖的类型包按严格 semver 误判**。`@types/react` 写 `~19.3.2`、桌面宿主 React 是 19.3.1，同一插件 web 端健康、桌面端需优化，实机八条。判据见第九节第 5 条。回归=`host-capabilities.test.mjs`「开发依赖里的 React 类型只差补丁号不算未覆盖」。
+- **陈旧宿主日志挂到现装插件上**。巡检把最近五份日志里的失败一律关联：十一月的三份旧启动日志（宿主 0.2.2-rc.1 到 0.2.3-alpha.2，其中一次是宿主自身安装损坏、一百多个官方与第三方插件全部 import 失败）让九个正在运行的插件背上「宿主日志异常」，还凭旧日志凭空造出八个并不在挂载名册里的条目。判据见第九节第 6 条。回归=`fleet.test.mjs`「旧启动、旧宿主与轮转备份日志」「最新启动日志跑在旧宿主上」「宿主日志异常注明来源」。
+- **没体检的条目显示正常健康并计入健康数**。`workspace-changes` 是宿主内置包、没有可审目录，看板写「正常健康」。判据=标「未体检」单独计数、不计入健康。回归=`fleet.test.mjs`「没体检的条目不算健康」。
+- **看板名称截断到 26 字符**。`@linxin666/dsh-client-ui-task-board` 被切成 `@linxin666/dsh-client-ui-t`，与别的同前缀插件分不清；问题文本切到 32 字符且无标记，最关键的包名恰好被切掉。判据=名称列按最长名称取宽；问题文本重定向时给全文，终端里按屏宽截并带「…」；同名多行时平台列补 profile；告警榜每行带 profile。回归=`fleet.test.mjs`「名称不截断」。
+- **巡检线程池每个任务挂一次 error 监听**。实机冷缓存每次四条 `MaxListenersExceededWarning`；线程中途死掉时在途任务等不到回包会永久挂起。判据=每个线程一个 error 与一个 exit 监听，统一结算在途任务，线程死后本车道收工、任务交回同步路径。回归=`fleet.test.mjs`「单线程连跑超过 10 个任务」「线程中途死掉」。
+- **密钥门四处**。带前缀的密钥名（`app_secret`、`db_password`、`jwt_secret`、`authToken`）与 JSON 带引号的键全漏；`your-api-key-here`、`placeholder` 被当密钥；一个字面量记两条；子目录读不到照给通过。判据见第九节第 8 条。回归=`gate-rules.test.mjs`「带前缀的密钥名与带引号的键」「占位值不是密钥」「子目录读不到时判不完整」。修去重时判断方向写反，是本轮新加的用例自己抓出来的。
+- **符号索引不跟软链**。包目录是软链时整个包从索引里消失，符号报不存在（pnpm 布局会中招；本机宿主是 npm 安装未触发，探针复现）。判据见第九节第 9 条。回归=`host-index.test.mjs`「索引走软链」「证据带绝对路径」「seams 宿主侧证据带绝对路径」。
+
 ## 待入库（有事故记录、还没切片）
 
 - 扫描根重复报：`src` 与同级 `client`/`web`/`ui` 一并扫，`lib`/`dist` 是构建产物只在没有源码根时退回，否则同一处命中按两份文件重复报（2026-10-25 实录）。
 - 同名符号撞车：插件里的 `path.resolve()` 与指南里的 `runtime.resolve()`（`references/heuristics.md` 规则 3）。
 - **夹具 mock 宿主树被 .gitignore 吞出库（2026-11-21 第三批，已修）**：全局 `node_modules/` 规则把 subpath-not-exported 夹具的模拟宿主树吞出版本库——磁盘有树本机全绿、CI 检出无树夹具必红，随 0.5.0/0.5.1 发布出去（resolvePackageSubpathOnHost 返回 unknown 被夹具门判红）。判据=`!fixtures/**/node_modules/` 负模式入库+自检「夹具资产全部入库」断言（fixtures/ 下每个磁盘文件必须被 git 追踪）；回归=fixtures.test.mjs 入库断言。
 - **doctor 交叉核对夹具毫秒竞态（2026-11-21 第三批，已修）**：startup 日志夹具写在 cleanRun.time 之前，log-hit-scan-clean 判定实际依赖「写入与取时落在同一整数毫秒」（run.time ISO 截断 floor、mtime 亚毫秒精度，跨毫秒边界则 mtime 早于 runTime 被判 host-log-stale）——同一提交 Windows CI main 绿 tag 红实录 flaky。判据=夹具 utimes 显式封闭到 run.time+1min（语义即「失败是当下的不是历史遗留」）；回归=self-test.mjs doctor 用例。
+- **LOW 累积不封顶（2026-12-19 发现，待拍板）**：`standardsScore` 对 LOW 每条扣 4 分不设上限，入口多出值导出的插件一条 LOW 记一个导出名，`dsh-workbuddy-connect` 六十条、`dsh-pet` 五十一条都把 standards 扣到 0 分——定级写的是 LOW、P2「建议修」，分数却是全维最差，两者自相矛盾。实机六十二个目录里三个受影响（其余 LOW 不影响结论）。是否给 LOW 扣分设上限属评分口径取舍，未擅自改分。
+- **`dshReleases` 的开放式键被当成未覆盖（2026-12-19 发现，未动）**：`dsh-context` 写的是 `"0.2.2-rc.1+": "compatible"`，`compatPatchFor` 只认与目标宿主逐字相等的键，于是建议再补一条 `0.3.0-rc.4`。上游文档快照与宿主实现里都查不到 `dshReleases` 与 `dsh.compatibility` 的定义，加号语义无从核实，未动。
+- **指南分支快照后台刷新不是原子的（2026-12-19 发现，未动）**：detached 子进程在快照目录里 `git reset --hard` 原地更新，同时跑着的扫描可能读到半更新的目录（新索引引用尚未落盘的文件）。只在快照过期后的那一次刷新窗口内成立。
+- **缓存目录残留旧版本文件（2026-12-19 发现，未动）**：`fleet-audit-v1` 到 `v3` 的缓存文件换版本后不清理，一直留在 `~/.cache/dsh-plugin-fast-adapt/`。本轮把缓存升到 v5，同样没有清理 v4。
+- **git 钩子环境泄漏改写调用方仓库（2026-12-19，已修）**：在链接 worktree 里提交触发 `pre-commit` 自检时，git 给钩子注入绝对 `GIT_DIR` 与绝对 `GIT_INDEX_FILE`（主工作树只给相对 `GIT_INDEX_FILE=.git/index`，所以平时不显形）；自检里练 `git init` / `git commit` / `git push -u origin` 的用例继承了它们，全部落在调用方仓库上——三个假提交（`x`、`init`、`init`）写进当前分支并推到 origin，共享 `config` 被写进 `core.bare=true` 与测试身份 `Test <test@example.com>`。止损=备份后修复 config（还原 `core.bare=false`、删测试身份与假上游）、分支与索引退回原提交、本地假跟踪引用删除；远端暴露面核对=被推的树相对远端 main 零新增文件、零本机路径、零密钥，未公开内容没有外泄，垃圾分支的去留由用户定。根因修法=`gitChildEnv` 剥离仓库定向变量（`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_COMMON_DIR`、对象目录、`GIT_PREFIX`、`GIT_AUTHOR_*`、`GIT_COMMITTER_*` 等），`pre-commit` 钩子同名单再 `unset` 一道。回归=`proc-env.test.mjs`「钩子注入的仓库定向变量被剥离」「链接 worktree 的 pre-commit 环境不再带偏临时仓库」（不净化对照复现事故）。

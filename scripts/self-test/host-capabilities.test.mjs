@@ -82,3 +82,25 @@ test('React 运行时：按宿主能力判断，不按目标版本阈值判断',
   const newRuntime = auditPlugin(dir, { targetVersion: '0.1.0', capabilities: { reactMajor: 19 } })
   assert.ok(newRuntime.findings.some((f) => f.title.includes('React 19')), 'React 19 宿主即使版本号很小也应报警')
 })
+
+test('回归：开发依赖里的 React 类型只差补丁号不算未覆盖；主版本落后照报（2026-12-18 实录 8 条）', () => {
+  const make = (name, extra) => {
+    const dir = tmpPluginDir(name)
+    writeJson(path.join(dir, 'package.json'), { name: `${name}-demo`, version: '1.0.0', main: 'index.js', dsh: { client: { platform: 'web' } }, ...extra })
+    fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+    return dir
+  }
+  // 桌面宿主 React 19.3.1；@types/react ~19.3.2 只是类型比运行时新一个补丁号
+  const caps = { reactMajor: 19, reactRange: '^19.3.1' }
+  const reactTitle = (report) => report.findings.filter((f) => f.title.startsWith('客户端 React 依赖/类型声明未覆盖')).map((f) => f.title)
+  assert.deepStrictEqual(reactTitle(auditPlugin(make('react-types-patch', { devDependencies: { react: '^19.3.1', '@types/react': '~19.3.2', '@types/react-dom': '~19.3.0' } }), { targetVersion: '0.3.0-rc.2', capabilities: caps })), [])
+  assert.deepStrictEqual(reactTitle(auditPlugin(make('react-types-open', { devDependencies: { react: '>=16', '@types/react': '^19.0.0' } }), { targetVersion: '0.3.0-rc.2', capabilities: caps })), [])
+
+  // peer 范围必须真的含宿主那一版：主版本落后、以及同为 19 但补丁号够不着，都照报
+  const behind = auditPlugin(make('react-behind', { peerDependencies: { react: '^18.2.0' }, devDependencies: { react: '^18.3.1', '@types/react': '~18.3.1' } }), { targetVersion: '0.3.0-rc.2', capabilities: caps })
+  const behindTitle = reactTitle(behind).join(' | ')
+  assert.ok(behindTitle.includes('peerDependencies.react: "^18.2.0"') && behindTitle.includes('devDependencies.react: "^18.3.1"') && behindTitle.includes('devDependencies.@types/react: "~18.3.1"'), behindTitle)
+  const peerPatchMiss = auditPlugin(make('react-peer-patch', { peerDependencies: { react: '~19.3.2' } }), { targetVersion: '0.3.0-rc.2', capabilities: caps })
+  assert.ok(reactTitle(peerPatchMiss).join(' | ').includes('peerDependencies.react: "~19.3.2"'), 'peer 范围按严格 semver 判')
+  assert.ok(reactTitle(auditPlugin(make('react-dev-cap', { devDependencies: { react: '>=18.2.0 <19' } }), { targetVersion: '0.3.0-rc.2', capabilities: caps })).join(' | ').includes('devDependencies.react: ">=18.2.0 <19"'), '显式排除 19 的开发依赖照报')
+})

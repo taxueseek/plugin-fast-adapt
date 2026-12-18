@@ -1,4 +1,8 @@
 #!/bin/sh
 # 提交前自检（约 2 秒）：拦测试红，免得等 CI 或有人手动跑 npm test 才发现。
 # 启用（一次性，本仓根目录）：git config core.hooksPath .githooks
+# 链接 worktree 里 git 会注入绝对 GIT_DIR 与 GIT_INDEX_FILE；自检里的临时仓库用例若继承它们
+# 会改写当前仓库（2026-12-19 假提交事故），钩子这层先剥干净，脚本内的 cleanGitEnv 再做第二道。
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
 npm test --silent

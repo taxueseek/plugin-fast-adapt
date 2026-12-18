@@ -17,13 +17,28 @@ const SECRET_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.
 // 裸长串误报面太大（哈希、测试夹具、文档示例都会中招），本仓已有足够误报前科
 // （references/heuristics.md 四条降噪规则就是为此而立）。形如 process.env.X 的
 // 读取在代码区，赋值形没有字面密钥，不误报。
+//
+// 密钥名允许 snake_case / kebab-case 前缀段：app_secret、db_password、jwt_secret、authToken。
+// 旧判据用 \b 卡名字，而 `_` 是单词字符，`\bsecret` 匹配不到 `app_secret`——2026-12-18 实测
+// 带前缀的名字全漏（同一份样例里 your-api-key-here、placeholder 反被判成密钥）。
+// 键名可带引号（JSON 与 YAML 里的 "api_key": "…"）；旧判据要求名字后紧跟冒号，带引号的键全漏。
+const SECRET_NAME = String.raw`(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|secret(?:[_-]?key)?|pass(?:word|wd|phrase)|private[_-]?key|(?:access|auth|refresh|api|session|id|bearer)[_-]?token)`
 const SECRET_PATTERNS = [
   { id: 'sk-prefix', re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, note: 'sk- 前缀密钥字面量' },
   { id: 'gh-prefix', re: /\bgh[pousr]_[A-Za-z0-9]{20,}/g, note: 'GitHub token 字面量' },
   { id: 'aws-key', re: /\bAKIA[0-9A-Z]{16}\b/g, note: 'AWS access key 字面量' },
   { id: 'private-key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g, note: '私钥头字面量' },
-  { id: 'secret-assign', re: /\b(?:api[_-]?key|secret|password|passwd|access[_-]?token|client[_-]?secret)\s*[:=]\s*['"][^'"\s]{8,}['"]/gi, note: '显式密钥赋值的明文字符串' },
+  { id: 'secret-assign', re: new RegExp(String.raw`(?<q0>['"])?(?<name>${SECRET_NAME})\k<q0>\s*[:=]\s*(?<q>['"])(?<value>[^'"\s]{8,})\k<q>`, 'gi'), note: '显式密钥赋值的明文字符串', assign: true },
 ]
+// 占位值不是密钥：示例文档、脚手架默认值、测试夹具里到处是 your-api-key-here、<your-key>、xxxxxxxx。
+// 只对「显式密钥赋值」这一形态生效；带前缀的密钥（sk-、ghp_、AKIA）本身自带判别力，不做占位符豁免。
+const PLACEHOLDER_RE = /(?:your|example|sample|dummy|placeholder|changeme|change[-_ ]?me|replace[-_ ]?me|insert[-_ ]?here|not[-_ ]?a[-_ ]?secret|redacted|x{4,}|\*{3,}|<[^>]+>)/i
+const isPlaceholder = (value, name) => {
+  const v = String(value).toLowerCase()
+  if (PLACEHOLDER_RE.test(v)) return true
+  if (new Set(v).size <= 4) return true
+  return v.includes(String(name).toLowerCase().replace(/[^a-z]/g, ''))
+}
 
 function readJsonFile(file) {
   try { return { ok: true, value: JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) } }
@@ -54,11 +69,14 @@ export function checkPluginManifest(pluginRoot) {
   return { gate: 'manifest', pass: true, detail: `${rel} 合法（name=${m.name}，version=${m.version}）` }
 }
 
+// 子目录读不到要报出来：静默跳过的话，密钥恰好放在那个目录里就会得到「零命中」的通过结论
+// （2026-12-18 实测：干净目录加一个 chmod 000 的 creds/，里面放一行 api_key 字面量，门禁给 pass）。
 function walkRelFiles(root, exts) {
-  const out = []
+  const out = [], unreadable = []
   const walk = (dir) => {
     let entries
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) }
+    catch (err) { unreadable.push({ dir: path.relative(root, dir).split(path.sep).join('/') || '.', error: String(err?.code || err?.message || err) }); return }
     for (const e of entries) {
       if (SECRET_SKIP_DIRS.has(e.name) || e.name.startsWith('.trash')) continue
       const full = path.join(dir, e.name)
@@ -67,7 +85,7 @@ function walkRelFiles(root, exts) {
     }
   }
   walk(root)
-  return out.sort()
+  return { files: out.sort(), unreadable }
 }
 
 function entryExportShape(source) {
@@ -171,37 +189,57 @@ export function checkNamingProjection(pluginRoot, pkg) {
   return { gate: 'naming', pass: true, detail: `命名投影对账通过（${entryRel}；${toolNote}）` }
 }
 
-/** 门禁三：明文密钥扫描。命中给文件与行号，绝不回显密钥原文（只报形态 id 与长度）。 */
+/** 门禁三：明文密钥扫描。命中给文件与行号，绝不回显密钥原文（只报形态 id 与长度）。
+ *  读不到的目录与文件如实列在 unreadable / unreadableFiles 里，由 checkHardcodedSecrets 判「不完整」。 */
 export function scanHardcodedSecrets(pluginRoot) {
   const hits = []
   let filesScanned = 0
-  for (const rel of walkRelFiles(pluginRoot, SECRET_FILE_EXTS)) {
+  const { files, unreadable } = walkRelFiles(pluginRoot, SECRET_FILE_EXTS)
+  const unreadableFiles = []
+  outer: for (const rel of files) {
     const abs = path.join(pluginRoot, rel)
     let text
-    try { text = fs.readFileSync(abs, 'utf8') } catch { continue }
+    try { text = fs.readFileSync(abs, 'utf8') }
+    catch (err) { unreadableFiles.push({ file: rel, error: String(err?.code || err?.message || err) }); continue }
     filesScanned++
     const lines = text.split('\n')
-    for (let idx = 0; idx < lines.length && hits.length < 20; idx++) {
+    for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx]
+      // 同一行里一段字面量只记一次：带前缀的密钥同时满足「显式赋值」形态，旧实现一个字面量记两条。
+      // 前缀形态在前、赋值形态在后；赋值的字面量区间包住已命中的前缀区间时不再重复记。
+      const spans = []
       for (const p of SECRET_PATTERNS) {
         p.re.lastIndex = 0
         let m
         while ((m = p.re.exec(line)) !== null) {
-          // secret-assign 命中时值可能来自环境变量模板（${...}），那是引用不是明文
-          if (p.id === 'secret-assign' && m[0].includes('${')) continue
-          hits.push({ file: rel, line: idx + 1, pattern: p.id, note: p.note, matchLength: m[0].length })
-          if (hits.length >= 20) break
+          const literal = p.assign ? [m.index + m[0].length - m.groups.value.length - 2, m.index + m[0].length] : [m.index, m.index + m[0].length]
+          if (p.assign) {
+            // 占位值与模板引用不是明文
+            if (isPlaceholder(m.groups.value, m.groups.name) || m[0].includes('${')) continue
+            // 赋值的字面量区间（含引号）包住前面已命中的前缀区间 → 同一段字面量，不重复记
+            if (spans.some(([s, e]) => literal[0] <= s && e <= literal[1])) continue
+          }
+          spans.push(literal)
+          hits.push({ file: rel, line: idx + 1, pattern: p.id, note: p.note, matchLength: p.assign ? m.groups.value.length : m[0].length })
+          if (hits.length >= 20) break outer
         }
-        if (hits.length >= 20) break
       }
     }
-    if (hits.length >= 20) break
   }
-  return { hits, filesScanned }
+  return { hits, filesScanned, unreadable, unreadableFiles }
 }
 
 export function checkHardcodedSecrets(pluginRoot) {
-  const { hits, filesScanned } = scanHardcodedSecrets(pluginRoot)
+  const { hits, filesScanned, unreadable, unreadableFiles } = scanHardcodedSecrets(pluginRoot)
+  // 扫描面有读不到的地方就不能判通过：没扫到不等于没有
+  if (unreadable.length || unreadableFiles.length) {
+    const where = [...unreadable.map((u) => `${u.dir}/（${u.error}）`), ...unreadableFiles.map((u) => `${u.file}（${u.error}）`)]
+    return {
+      gate: 'secrets', pass: false, incomplete: true, hits,
+      detail: `密钥扫描不完整：${where.length} 处读不到（${where.slice(0, 3).join('、')}${where.length > 3 ? ' 等' : ''}），不能判零命中；已扫 ${filesScanned} 个文件、命中 ${hits.length} 处`,
+      unreadable, unreadableFiles,
+    }
+  }
   if (!hits.length) return { gate: 'secrets', pass: true, detail: `密钥扫描零命中（${filesScanned} 个文件）` }
   const first = hits[0]
   return {

@@ -2,14 +2,14 @@
 // 全部零网络、零外部依赖。
 
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { test, tmpPluginDir } from './harness.mjs'
+import { test, tmpPluginDir, tmpDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { dirFingerprint } from '../lib/fingerprint.mjs'
-import { discoverPlugins, inspectPlugin, inspectPluginItem, auditToolFailure, samePackageContent, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins } from '../fleet-sweep.mjs'
-import { LIFECYCLE_STATE, BUILD_STATUS } from '../lib/run-states.mjs'
+import { discoverPlugins, inspectPlugin, inspectPluginItem, auditToolFailure, samePackageContent, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins, dropStaleLogRuns, bootLabel, countHealth, boardIssueText, prefetchFleetAudits } from '../fleet-sweep.mjs'
+import { LIFECYCLE_STATE, BUILD_STATUS, HEALTH_STATUS } from '../lib/run-states.mjs'
 import { parseStartupLog } from '../log-doctor.mjs'
 
 const SCRIPTS = path.resolve(import.meta.dirname, '..')
@@ -1128,4 +1128,187 @@ test('fleet 缓存：预置截断指纹旧条目时 get 守卫拒绝命中（与
   const second = runFleet()
   assert.strictEqual(second.plugins[0].auditCached ?? null, null, `截断指纹旧条目不得命中（get 守卫），实得 stats=${JSON.stringify(second.cache)}`)
   assert.ok(second.plugins[0].score < 100, `必须现算出扣分，实得 score=${second.plugins[0].score}（吃旧缓存假绿）`)
+})
+
+// ---- 2026-12-19 实机误报收口：以下用例钉住五处此前无断言覆盖的缺陷，出处见 references/incident-ledger.md 同日条目 ----
+
+const logRun = (file, meta, extra = {}) => ({
+  file, mtimeMs: Date.parse(meta?.timestamp || '') || 0, isStartup: /^startup-/.test(file), meta,
+  failedPlugins: [], inactiveEntries: [], skippedBundles: [], ...extra,
+})
+const failed = (n, pkg, error) => Array.from({ length: n }, () => ({ package: pkg, plugin: pkg, error }))
+
+test('巡检日志关联：旧启动、旧宿主与轮转备份日志里的失败不挂到现装插件上', () => {
+  const live = logRun('dsh-web.log', null, { failedPlugins: failed(1, 'dsh-live-fail', 'live boot failure') })
+  const newest = logRun('startup-2026-12-15.log', { timestamp: '2026-12-15T01:04:51.052Z', dshVersion: '0.3.0-rc.4', profile: 'web' }, { failedPlugins: failed(1, 'dsh-now', 'current boot failure') })
+  const olderBoot = logRun('startup-2026-12-01.log', { timestamp: '2026-12-01T00:00:00.000Z', dshVersion: '0.3.0-rc.4', profile: 'web' }, { failedPlugins: failed(1, 'dsh-old-boot', 'superseded') })
+  // 2026-11-11 实录：宿主自身安装损坏，一百多个官方与第三方插件全部 import 失败，曾被挂到 9 个正常运行的插件头上
+  const brokenHostInstall = logRun('startup-2026-11-11.log', { timestamp: '2026-11-11T16:32:48.613Z', dshVersion: '0.2.2-rc.2', profile: 'web' }, { failedPlugins: failed(101, 'dsh-host-broken', "Cannot find package '@deepseek-ai/dsh-error'") })
+  const backup = logRun('dsh-web.log.bak-20261212', null, { skippedBundles: [{ package: 'dsh-bak', error: 'skipped long ago' }] })
+  const noMeta = logRun('startup-2026-10-01.log', null, { failedPlugins: failed(1, 'dsh-nometa', 'unverifiable boot') })
+
+  const r = dropStaleLogRuns([live, newest, olderBoot, brokenHostInstall, backup, noMeta], { hostVersion: '0.3.0-rc.4', desktopHostVersion: '0.3.0-rc.2' })
+  assert.deepStrictEqual(r.kept.map((x) => x.file), ['dsh-web.log', 'startup-2026-12-15.log', 'startup-2026-10-01.log'])
+  assert.deepStrictEqual(r.stale.map((x) => [x.file, x.entries]), [
+    ['startup-2026-12-01.log', 1],
+    ['startup-2026-11-11.log', 101],
+    ['dsh-web.log.bak-20261212', 1],
+  ], '被丢弃的日志与条数要如实返回，看板据此披露')
+  assert.match(r.stale[0].reason, /更新的启动日志/)
+  assert.match(r.stale[2].reason, /轮转或备份/)
+  assert.strictEqual(r.unverified, 1, '读不到 meta 的启动日志保留并计数：不因为读不到就丢证据')
+})
+
+test('巡检日志关联：最新启动日志跑在旧宿主上按版本丢弃，桌面 profile 对桌面宿主版本核对', () => {
+  const webOldHost = logRun('startup-2026-12-15.log', { timestamp: '2026-12-15T01:04:51.052Z', dshVersion: '0.3.0-rc.2', profile: 'web' }, { failedPlugins: failed(1, 'dsh-web-fail', 'EADDRINUSE') })
+  const desktopCurrent = logRun('startup-desktop.log', { timestamp: '2026-12-16T00:00:00.000Z', dshVersion: '0.3.0-rc.2', profile: 'desktop' }, { failedPlugins: failed(1, 'dsh-desk-fail', 'desktop boot failure') })
+  const r = dropStaleLogRuns([webOldHost, desktopCurrent], { hostVersion: '0.3.0-rc.4', desktopHostVersion: '0.3.0-rc.2' })
+  assert.deepStrictEqual(r.kept.map((x) => x.file), ['startup-desktop.log'])
+  assert.match(r.stale[0].reason, /启动时宿主 0\.3\.0-rc\.2，当前宿主 0\.3\.0-rc\.4/)
+  // 当前宿主版本未知时不按版本丢：没有对照物就不能断言旧
+  const unknownHost = dropStaleLogRuns([webOldHost], { hostVersion: null, desktopHostVersion: null })
+  assert.deepStrictEqual(unknownHost.kept.map((x) => x.file), ['startup-2026-12-15.log'])
+})
+
+test('巡检日志来源：「宿主日志异常」注明是哪次启动、哪个宿主版本', () => {
+  const dir = tmpPluginDir('fleet-log-source')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'dsh-log-source-demo', version: '1.0.0', main: 'index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+  const boot = { isStartup: true, file: 'startup-2026-11-22.log', meta: { timestamp: '2026-11-22T12:09:18.587Z', dshVersion: '0.2.3-alpha.2' } }
+  assert.strictEqual(bootLabel(boot), '启动于 2026-11-22T12:09:18.587Z，宿主 0.2.3-alpha.2')
+  assert.strictEqual(bootLabel({ isStartup: false, file: 'dsh-web.log' }), 'dsh-web.log 最近一次启动')
+  assert.match(bootLabel({ isStartup: true, file: 'startup-x.log', meta: null }), /读不到宿主版本/)
+
+  const hit = { message: 'cannot get property "root" without inject', source: bootLabel(boot) }
+  const item = { name: 'dsh-log-source-demo', dir, profile: 'web', platform: 'web', state: LIFECYCLE_STATE.ENABLED, installed: true }
+  const inspected = inspectPlugin(item, { logFailures: new Map([['dsh-log-source-demo', hit]]) })
+  assert.ok(
+    inspected.issues.includes('宿主日志异常（启动于 2026-11-22T12:09:18.587Z，宿主 0.2.3-alpha.2）: cannot get property "root" without inject'),
+    `实得 ${JSON.stringify(inspected.issues)}`,
+  )
+  assert.strictEqual(inspected.healthStatus, HEALTH_STATUS.WARNING)
+  // 字符串形态的旧接口照旧可用（既有调用方与用例传的是字符串）
+  const legacy = inspectPlugin(item, { logFailures: new Map([['dsh-log-source-demo', 'plain failure']]) })
+  assert.ok(legacy.issues.includes('宿主日志异常: plain failure'))
+})
+
+test('巡检计数：没体检的条目不算健康，四类互斥加总等于总数；看板不把没审过写成正常健康', () => {
+  const items = [
+    { score: 100, issues: [], healthStatus: HEALTH_STATUS.HEALTHY },
+    { score: null, issues: [], healthStatus: HEALTH_STATUS.HEALTHY, hostBundled: true },
+    { score: 96, issues: ['x'], healthStatus: HEALTH_STATUS.WARNING },
+    { score: null, issues: ['目录未解析'], healthStatus: HEALTH_STATUS.WARNING },
+    { score: 73, issues: ['y'], healthStatus: HEALTH_STATUS.BROKEN },
+  ]
+  const counts = countHealth(items)
+  assert.deepStrictEqual(counts, { total: 5, unauded: 1, healthy: 1, warning: 2, broken: 1 })
+  assert.strictEqual(counts.healthy + counts.warning + counts.broken + counts.unauded, counts.total)
+  assert.strictEqual(boardIssueText(items[1]), '未体检：宿主内置包，不在巡检范围')
+  assert.strictEqual(boardIssueText({ score: null, issues: [] }), '未体检')
+  assert.strictEqual(boardIssueText(items[0]), '正常健康')
+  assert.strictEqual(boardIssueText(items[3]), '目录未解析')
+})
+
+test('巡检看板：名称不截断，前 26 字符相同的两个插件分得清', () => {
+  const workspace = tmpPluginDir('fleet-board-names')
+  for (const name of ['dsh-client-ui-task-board-alpha', 'dsh-client-ui-task-board-beta']) {
+    const dir = path.join(workspace, name)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.js', dsh: {} }))
+    fs.writeFileSync(path.join(dir, 'index.js'), 'export default {}')
+  }
+  const res = spawnSync(process.execPath, [path.join(SCRIPTS, 'fleet-sweep.mjs'), workspace], { encoding: 'utf8', env: { ...process.env, DSH_PFA_NO_CACHE: '1' } })
+  assert.strictEqual(res.status, 0, res.stderr)
+  assert.ok(res.stdout.includes('dsh-client-ui-task-board-alpha'), `看板应给出完整名称：\n${res.stdout}`)
+  assert.ok(res.stdout.includes('dsh-client-ui-task-board-beta'), `旧实现切到 26 字符，两行都显示 dsh-client-ui-task-board：\n${res.stdout}`)
+})
+
+test('巡检 worker 池：单线程连跑超过 10 个任务不再堆 error 监听器', () => {
+  const workspace = tmpPluginDir('fleet-pool-many')
+  // 4 条车道分 45 个任务，每条 12 个：旧实现每个任务挂一次 once('error') 且成功不摘，第 11 个起报 MaxListeners
+  for (let i = 0; i < 45; i++) {
+    const dir = path.join(workspace, `p${i}`)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: `dsh-pool-demo-${i}`, version: '1.0.0', main: 'index.js', dsh: {} }))
+    fs.writeFileSync(path.join(dir, 'index.js'), 'export default {}')
+  }
+  const res = spawnSync(process.execPath, [path.join(SCRIPTS, 'fleet-sweep.mjs'), workspace, '--json'], { encoding: 'utf8', env: { ...process.env, DSH_PFA_NO_CACHE: '1' } })
+  assert.strictEqual(res.status, 0, res.stderr)
+  assert.ok(!res.stderr.includes('MaxListenersExceededWarning'), `冷缓存巡检的标准错误里不该有监听器泄漏告警：\n${res.stderr}`)
+  assert.strictEqual(JSON.parse(res.stdout).total, 45, '45 个插件都要巡检到')
+})
+
+test('巡检 worker 池：线程中途死掉时在途任务立即结算、不挂起，结果交回同步路径', async () => {
+  const fakeWorker = path.join(tmpDir('fast-adapt-dead-worker-'), 'dead-worker.mjs')
+  fs.writeFileSync(fakeWorker, "import { parentPort } from 'node:worker_threads'\nparentPort.on('message', () => process.exit(3))\n")
+  const dir = tmpPluginDir('fleet-pool-dead')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'dsh-pool-dead-demo', version: '1.0.0', main: 'index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+  const plan = new Map([['a', { dir }], ['b', { dir }], ['c', { dir }]])
+  const result = await Promise.race([
+    prefetchFleetAudits(plan, { concurrency: 1, workerFile: fakeWorker }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('线程死后巡检挂起：在途任务等不到回包')), 15000)),
+  ])
+  assert.strictEqual(result.size, 0, '死线程没有回包，预取结果为空，三个任务都交回同步路径')
+})
+
+/** 模拟宿主：安装位只有 @deepseek-ai/dsh 一个包。 */
+function mockHostScope(name) {
+  const hostLocation = tmpPluginDir(name)
+  fs.mkdirSync(path.join(hostLocation, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true })
+  fs.writeFileSync(path.join(hostLocation, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }))
+  return { location: hostLocation, version: '0.3.0-rc.4' }
+}
+
+test('审计：宿主包面缺包时先查插件侧能否解析——能解析降 INFO，解析不到才 HIGH', () => {
+  const hostInfo = mockHostScope('host-absent-host')
+  const importer = "import { hook } from '@deepseek-ai/dsh-hook-protocol'\nexport function apply() { return hook }\n"
+  // 形态一（实机 web 端）：副本装在同 profile 的 node_modules 里，从插件目录逐级向上能解析到
+  const profile = tmpPluginDir('host-absent-profile')
+  const withPeerCopy = path.join(profile, 'node_modules', '@deepseek-ai', 'dsh-hooks-demo')
+  fs.mkdirSync(withPeerCopy, { recursive: true })
+  fs.writeFileSync(path.join(withPeerCopy, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-hooks-demo', version: '1.0.0', main: 'index.js', dsh: {} }))
+  fs.writeFileSync(path.join(withPeerCopy, 'index.js'), importer)
+  const copyDir = path.join(profile, 'node_modules', '@deepseek-ai', 'dsh-hook-protocol')
+  fs.mkdirSync(copyDir, { recursive: true })
+  fs.writeFileSync(path.join(copyDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-hook-protocol', version: '0.3.0-rc.4' }))
+  const a = auditPlugin(withPeerCopy, { hostInfo, hostLibText: null })
+  assert.ok(!a.findings.some((f) => f.severity === 'HIGH' && f.title.includes('dsh-hook-protocol')), `可解析的包不该判 HIGH：${JSON.stringify(a.findings.map((f) => f.title))}`)
+  const info = a.findings.find((f) => f.severity === 'INFO' && f.title.includes('非宿主包面'))
+  assert.ok(info, '应有一条 INFO 如实披露它不在宿主包面、靠插件侧副本解析')
+  assert.ok(info.detail.includes('装载不会因此失败') && info.detail.includes('dsh-hook-protocol'), info.detail)
+
+  // 形态二（实机桌面端）：哪里都解析不到，保持 HIGH。单独一个 profile，上一形态的副本不能被它沿目录向上捡到
+  const bareProfile = tmpPluginDir('host-absent-bare-profile')
+  const withoutCopy = path.join(bareProfile, 'node_modules', '@deepseek-ai', 'dsh-hooks-bare')
+  fs.mkdirSync(withoutCopy, { recursive: true })
+  fs.writeFileSync(path.join(withoutCopy, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-hooks-bare', version: '1.0.0', main: 'index.js', dsh: {} }))
+  fs.writeFileSync(path.join(withoutCopy, 'index.js'), importer)
+  const b = auditPlugin(withoutCopy, { hostInfo, hostLibText: null })
+  assert.ok(b.findings.some((f) => f.severity === 'HIGH' && f.title.includes('引用了本地宿主不存在的套件包 (@deepseek-ai/dsh-hook-protocol)'))
+    , `解析不到必须照报 HIGH：${JSON.stringify(b.findings.map((f) => f.title))}`)
+})
+
+test('审计：按文件名被 child_process 调用方引用、且没有被 import 的脚本是独立进程垫片', () => {
+  const dir = tmpPluginDir('spawned-shim')
+  fs.mkdirSync(path.join(dir, 'dist'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'spawned-shim-demo', version: '1.0.0', main: 'dist/index.js', dsh: {} }))
+  const shim = "import { spawn } from 'node:child_process'\nfor (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {})\n"
+  fs.writeFileSync(path.join(dir, 'dist', 'mcp-sanitize.mjs'), shim)
+  fs.writeFileSync(path.join(dir, 'dist', 'index.js'), [
+    "import { spawn } from 'node:child_process'",
+    "const SHIM = 'mcp-sanitize.mjs'",
+    "export const name = 'spawned-shim-demo'",
+    'export const inject = []',
+    'export function apply() { spawn(process.execPath, [SHIM]) }',
+    '',
+  ].join('\n'))
+  const shimFindings = (report) => report.findings.filter((f) => f.file === 'dist/mcp-sanitize.mjs').map((f) => f.title)
+  const spawned = auditPlugin(dir, { hostInfo: null, hostLibText: null })
+  assert.deepStrictEqual(shimFindings(spawned), [], `子进程垫片里的信号处理不是热重载泄漏：${JSON.stringify(shimFindings(spawned))}`)
+
+  // 同一个文件若也被宿主侧模块 import，它同时跑在宿主进程里，规则照常成立
+  fs.writeFileSync(path.join(dir, 'dist', 'index.js'), `${fs.readFileSync(path.join(dir, 'dist', 'index.js'), 'utf8')}import './mcp-sanitize.mjs'\n`)
+  const imported = auditPlugin(dir, { hostInfo: null, hostLibText: null })
+  assert.ok(shimFindings(imported).some((t) => t.includes('未闭环注销')), `被 import 的同类文件照报：${JSON.stringify(shimFindings(imported))}`)
 })

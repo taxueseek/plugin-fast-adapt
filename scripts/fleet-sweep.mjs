@@ -341,11 +341,13 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   if (item.installed && item.state !== LIFECYCLE_STATE.DISABLED && hostLogHit) {
     const isSkipped = typeof hostLogHit === 'object' && hostLogHit.kind === 'skipped-bundle'
     const msg = typeof hostLogHit === 'string' ? hostLogHit : hostLogHit.message
+    // 带上来源（哪次启动、哪个宿主版本）：同一条失败是这次启动的还是三周前的，读者一眼分得清
+    const from = typeof hostLogHit === 'object' && hostLogHit.source ? `（${hostLogHit.source}）` : ''
     if (isSkipped) {
-      issues.unshift(`宿主日志拦截(跳过未加载): ${msg}`)
+      issues.unshift(`宿主日志拦截(跳过未加载)${from}: ${msg}`)
       healthStatus = HEALTH_STATUS.BROKEN
     } else {
-      issues.push(`宿主日志异常: ${msg}`)
+      issues.push(`宿主日志异常${from}: ${msg}`)
       if (healthStatus === HEALTH_STATUS.HEALTHY) healthStatus = HEALTH_STATUS.WARNING
     }
   }
@@ -363,6 +365,8 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
     ...(audit.unreadablePatch ? { unreadablePatch: audit.unreadablePatch } : {}),
     ...(audit.auditError ? { auditError: true } : {}),
     ...(audit.unloadResidual ? { unloadResidual: true } : {}), ...(audit.hostBundled ? { hostBundled: true } : {}), ...(appliedPatches ? { appliedPatches } : {}),
+    // 没审过（无分数、无问题）显式打标，JSON 消费方不必自己从 score === null 反推
+    ...(audit.overallScore === null && !issues.length ? { unauded: true } : {}),
   }
 }
 
@@ -371,7 +375,9 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
   if (process.env.DSH_PFA_NO_CACHE === '1') return { get: (k) => mem.get(k), set: (k, v) => mem.set(k, v), flush() {}, stats: { ...stats, disabled: true } }
   // v3：纳入客户端首帧性能规则（immediately/重型 inject/RPC 阻塞/eager import），不复用旧 v2 缓存。
   // v4：审计器异常不再写成 CRITICAL 缓存、asar 集合形状修复改变审计结论，不复用 v3（含 2026-12-18 假 P0 毒条目）。
-  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v4.json')
+  // v5：测试文件不进常设规则、宿主缺包先查插件侧可解析、spawn 垫片豁免生命周期规则、同一共享状态只记一条、
+  // 开发依赖按 React 主版本判——五处都改变审计结论，不复用 v4 里按旧判据算出的分。
+  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v5.json')
   const envStamp = `${toolStamp().tool?.version || '0'}\0${hostVersion || ''}\0${desktopHostVersion || ''}`
   let disk = { envStamp, entries: {} }, dirty = false
   const parsed = readJsonSafe(cacheFile)
@@ -416,34 +422,105 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
 // 舰队审计并行池：按 (dir,target,useAsar) 去重后分发到工作线程；任一线程失败/不可用整池降级同步（结果不变，只慢）。
 // 前置条件（主线程算齐才敢并行）：缓存命中判定、pkgKey 判据、platformHostInfo 与 caps 全部与同步路径同源——
 // 线程只替代 auditPlugin+checkBuild 两步纯计算，applyCompat/写缓存/日志映射仍单线程串行，顺序与结果不变。
-async function prefetchFleetAudits(plan, { concurrency = 4 } = {}) {
+export async function prefetchFleetAudits(plan, { concurrency = 4, workerFile: workerFileOverride = null } = {}) {
   const out = new Map()
   const jobs = [...plan.entries()]
   if (!jobs.length || process.env.DSH_PFA_NO_WORKERS === '1') return out
-  const workerFile = fileURLToPath(new URL('./lib/fleet-audit-worker.mjs', import.meta.url))
+  const workerFile = workerFileOverride || fileURLToPath(new URL('./lib/fleet-audit-worker.mjs', import.meta.url))
   const lanes = Math.min(concurrency, jobs.length)
   const cursor = { i: 0 }
   await Promise.all(Array.from({ length: lanes }, async () => {
     let worker = null
+    // 每个 worker 只挂一个 error 与一个 exit 监听，统一结算在途任务。旧实现每个任务挂一次 once('error')
+    // 且成功后不摘：第 11 个任务起触发 MaxListenersExceededWarning（实机冷缓存每次 4 条）；
+    // 线程已死时 postMessage 是空操作，在途任务等不到回包会永久挂起。
+    const inflight = { resolve: null }
+    const settle = (res) => { const r = inflight.resolve; inflight.resolve = null; r?.(res) }
     try {
       worker = new Worker(workerFile)
-      worker.on('error', () => {})
+      worker.on('error', () => settle({ ok: false, error: 'worker error', dead: true }))
+      worker.on('exit', () => settle({ ok: false, error: 'worker exited', dead: true }))
       while (cursor.i < jobs.length) {
         const idx = cursor.i++
         const [key, job] = jobs[idx]
         const res = await new Promise((resolve) => {
-          const onMsg = (m) => { if (m && m.id === idx) { worker.off('message', onMsg); resolve(m) } }
+          inflight.resolve = resolve
+          const onMsg = (m) => { if (m && m.id === idx) { worker.off('message', onMsg); settle(m) } }
           worker.on('message', onMsg)
-          worker.once('error', () => resolve({ id: idx, ok: false, error: 'worker error' }))
           worker.postMessage({ id: idx, dir: job.dir, hostInfo: job.hostInfo, targetVersion: job.targetVersion, capabilities: job.capabilities })
         })
         if (res && res.ok) out.set(key, { build: res.build, audit: res.audit })
-        // 失败不写 out：inspectPluginItem 走同步路径重试，保证结果与原同步一致
+        // 线程已死：本车道收工，剩余任务交回同步路径（结果不变，只慢）
+        if (res?.dead) break
+        // 审计失败不写 out：inspectPluginItem 走同步路径重试，保证结果与原同步一致
       }
     } catch { /* 建池失败：整池降级，调用方同步算 */ }
     finally { try { await worker?.terminate() } catch {} }
   }))
   return out
+}
+
+/** 没体检的条目（没有分数也没有问题）不算健康：四类互斥，加起来等于总数。 */
+const isUnauded = (x) => x.score === null && !x.issues.length
+export function countHealth(items) {
+  return {
+    total: items.length,
+    unauded: items.filter(isUnauded).length,
+    healthy: items.filter((r) => r.healthStatus === HEALTH_STATUS.HEALTHY && !isUnauded(r)).length,
+    warning: items.filter((r) => r.healthStatus === HEALTH_STATUS.WARNING && !isUnauded(r)).length,
+    broken: items.filter((r) => r.healthStatus === HEALTH_STATUS.BROKEN && !isUnauded(r)).length,
+  }
+}
+
+/** 看板每行的问题栏：没有问题时按「审没审过」说实话，没审过不写「正常健康」。 */
+export function boardIssueText(r) {
+  return r.issues[0] || (r.score === null ? (r.hostBundled ? '未体检：宿主内置包，不在巡检范围' : '未体检') : '正常健康')
+}
+
+/** 日志来源标签：给看板上的「宿主日志异常」注明是哪次启动、哪个宿主版本，读者不用自己翻日志目录对账。 */
+export function bootLabel(run) {
+  if (!run?.isStartup) return run?.file ? `${run.file} 最近一次启动` : null
+  if (!run.meta?.dshVersion) return `${run.file}（读不到宿主版本，未核对新旧）`
+  return `启动于 ${run.meta.timestamp || run.file}，宿主 ${run.meta.dshVersion}`
+}
+
+/**
+ * 宿主日志切片只留「当前这次启动」的证据，被丢弃的旧日志与条数如实返回，由看板披露。
+ * 旧实现把最近 5 份日志里的失败一律挂到现装插件头上。2026-12-18 实录：11-07 到 11-22 的三份旧启动日志
+ * （宿主 0.2.2-rc.1、0.2.2-rc.2、0.2.3-alpha.2，其中一次是宿主自身安装损坏、一百多个官方与第三方插件
+ * 全部 import 失败）让 9 个正在正常运行的插件背上「宿主日志异常」。判据三条：
+ *   1. 启动日志按 profile 只留最新一份——更早的启动已被之后的启动取代；
+ *   2. 最新那份启动日志记的宿主版本与该 profile 当前宿主版本不同——旧宿主下的失败说明不了现在的宿主；
+ *   3. 文件名带轮转或备份后缀（dsh-web.log.1、dsh-web.log.bak-…）的不是在写的活日志。
+ * 读不到 meta（没有版本或 profile）的启动日志无法核对新旧：保留并计入 unverified，不因为读不到就丢证据。
+ */
+export function dropStaleLogRuns(runs, { hostVersion = null, desktopHostVersion = null } = {}) {
+  const profileOf = (r) => r.meta?.profile || (/^dsh-web(?:\.|$)/.test(r.file) ? 'web' : null)
+  const entriesOf = (r) => (r.failedPlugins?.length || 0) + (r.inactiveEntries?.length || 0) + (r.skippedBundles?.length || 0)
+  const bootAt = (r) => Date.parse(r.meta?.timestamp || '') || r.mtimeMs || 0
+  const newest = new Map()
+  for (const r of runs) {
+    if (!r.isStartup) continue
+    const prof = profileOf(r)
+    if (prof && (!newest.has(prof) || bootAt(r) > bootAt(newest.get(prof)))) newest.set(prof, r)
+  }
+  const kept = [], stale = []
+  let unverified = 0
+  for (const r of runs) {
+    const prof = profileOf(r)
+    let reason = null
+    if (!r.isStartup) {
+      if (/\.log\.[^.].*$/.test(r.file)) reason = '轮转或备份日志，不是在写的活日志'
+    } else if (!r.meta?.dshVersion || !prof) unverified++
+    else {
+      const current = prof.includes('desktop') ? desktopHostVersion : hostVersion
+      if (newest.get(prof) !== r) reason = '同一 profile 已有更新的启动日志'
+      else if (current && r.meta.dshVersion !== current) reason = `启动时宿主 ${r.meta.dshVersion}，当前宿主 ${current}`
+    }
+    if (reason) stale.push({ file: r.file, profile: prof, hostVersion: r.meta?.dshVersion ?? null, entries: entriesOf(r), reason })
+    else kept.push(r)
+  }
+  return { kept, stale, unverified }
 }
 
 export async function runFleetSweep(argv = process.argv.slice(2)) {
@@ -454,22 +531,24 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   const rawList = discoverAllPlugins(args.dirs, { scanInstalled, scanWorkspace, envData, includeOfficial: args.includeOfficial })
   const asarPackages = listAsarDshPackages()
   const logFailures = new Map(), logFailuresByProfile = new Map(), logFailuresByDir = new Map(), logFailuresByDirByProfile = new Map()
-  let hostLogScanError = null
+  let hostLogScanError = null, hostLogStale = null
 
   if (scanInstalled) {
     let diagRuns = []
     try {
-      diagRuns = diagnoseLogs({ limit: 5, pattern: '^(?:startup-|dsh-web)' }).runs || []
+      hostLogStale = dropStaleLogRuns(diagnoseLogs({ limit: 5, pattern: '^(?:startup-|dsh-web)' }).runs || [], { hostVersion: hostInfo?.version, desktopHostVersion: envData?.desktopApp?.hostVersion })
+      diagRuns = hostLogStale.kept
       const addF = (map, k, err) => { if (k && !map.has(k)) map.set(k, err) }
       for (const r of diagRuns) {
         const prof = r.meta?.profile || (/^dsh-web(?:\.|$)/.test(r.file) ? 'web' : null)
         const pf = prof ? (logFailuresByProfile.get(prof) || (logFailuresByProfile.set(prof, new Map()), logFailuresByProfile.get(prof))) : null
-        for (const fp of r.failedPlugins || []) { addF(logFailures, fp.package || fp.plugin, fp.error || '启动失败'); if (pf) addF(pf, fp.package || fp.plugin, fp.error || '启动失败') }
+        const source = bootLabel(r)
+        for (const fp of r.failedPlugins || []) { const hit = { message: fp.error || '启动失败', source }; addF(logFailures, fp.package || fp.plugin, hit); if (pf) addF(pf, fp.package || fp.plugin, hit) }
         for (const sb of r.skippedBundles || []) {
-          const hit = { kind: 'skipped-bundle', message: sb.error || '版本不兼容被宿主跳过' }
+          const hit = { kind: 'skipped-bundle', message: sb.error || '版本不兼容被宿主跳过', source }
           for (const k of new Set([sb.package, sb.bundle].filter(Boolean))) { addF(logFailures, k, hit); if (pf) addF(pf, k, hit) }
         }
-        for (const ie of r.inactiveEntries || []) { addF(logFailures, ie.package, ie.error || '未激活'); if (pf) addF(pf, ie.package, ie.error || '未激活') }
+        for (const ie of r.inactiveEntries || []) { const hit = { message: ie.error || '未激活', source }; addF(logFailures, ie.package, hit); if (pf) addF(pf, ie.package, hit) }
       }
     } catch (err) {
       // 宿主日志关联整块抛错时，旧实现把四个 Map 留空，等于宣称「宿主日志里没有任何失败」。
@@ -551,7 +630,9 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     items = [...merged.values()]
   }
 
-  const total = items.length, healthy = items.filter((r) => r.healthStatus === HEALTH_STATUS.HEALTHY).length, warning = items.filter((r) => r.healthStatus === HEALTH_STATUS.WARNING).length, broken = items.filter((r) => r.healthStatus === HEALTH_STATUS.BROKEN).length
+  // 没体检的条目单独计数、不计入健康：宿主内置包没有目录可审，以前在看板上显示「正常健康」并算进健康数——没审过不等于健康
+  const counts = countHealth(items)
+  const { total, healthy, warning, broken, unauded } = counts
   const byPlatform = { web: items.filter((x) => x.platform === 'web'), app: items.filter((x) => x.platform === 'app'), core: items.filter((x) => x.platform === 'core') }
   const byState = { running: items.filter((x) => x.state === LIFECYCLE_STATE.RUNNING), enabled: items.filter((x) => x.state === LIFECYCLE_STATE.ENABLED), disabled: items.filter((x) => x.state === LIFECYCLE_STATE.DISABLED), workspace: items.filter((x) => x.sourceType === 'WORKSPACE') }
   const performanceRanking = items
@@ -559,10 +640,11 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     .sort((a, b) => a.performanceScore - b.performanceScore || (b.perfIssues?.length || 0) - (a.perfIssues?.length || 0))
     .map((x) => ({ name: x.name, profile: x.profile ?? null, performanceScore: x.performanceScore, perfIssues: x.perfIssues || [] }))
   const summary = {
-    total, healthy, warning, broken, hostVersion: hostInfo?.version || null, targetVersion: targetVer,
+    total, healthy, warning, broken, unauded, hostVersion: hostInfo?.version || null, targetVersion: targetVer,
     desktopHostVersion: envData?.desktopApp?.hostVersion || null, targetVersionByPlatform: { app: envData?.desktopApp?.hostVersion || targetVer, web: targetVer },
     activeHostProcesses: (envData.runningProcesses || []).length,
     hostLogScanError,
+    ...(hostLogStale ? { hostLogStale: { droppedRuns: hostLogStale.stale, droppedEntries: hostLogStale.stale.reduce((s, r) => s + r.entries, 0), unverifiedRuns: hostLogStale.unverified } } : {}),
     cuaReadiness: envData?.cua?.verdict || 'unknown',
     cua: envData?.cua ? { verdict: envData.cua.verdict, supportedOs: envData.cua.supportedOs, hostReady: envData.cua.hostReady, cuaDefaultEnabled: envData.cua.cuaDefaultEnabled, uiCuaEnabled: envData.cua.uiCuaEnabled, uiCuaDisabled: envData.cua.uiCuaDisabled, cuaMcpProfile: envData.cua.cuaMcpProfile } : null,
     cache: auditCache.stats || null,
@@ -595,7 +677,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     kind: RUN_KIND.FLEET, time: new Date().toISOString(), durationMs: Date.now() - startedAt, subject: 'fleet', ...toolStamp(),
     host: { version: summary.hostVersion },
     fleet: {
-      counts: { total, healthy, warning, broken },
+      counts: { total, healthy, warning, broken, ...(unauded ? { unauded } : {}) },
       scope: { workspace: scanWorkspace, installed: scanInstalled, profile: args.profile ?? null, dedupe: Boolean(args.dedupe), applyCompat: Boolean(args.applyCompat), prReady: Boolean(args.prReady) },
       byPlatform: summary.byPlatform, byState: summary.byState, targetVersion: targetVer, desktopHostVersion: summary.desktopHostVersion,
       broken: items.filter((i) => i.healthStatus === HEALTH_STATUS.BROKEN).map((i) => ({ name: i.name, version: i.version, dir: i.dir, profile: i.profile, issues: i.issues.slice(0, 2) })),
@@ -607,12 +689,33 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
 
   const healthLabel = (s) => (s === HEALTH_STATUS.HEALTHY ? '健康' : s === HEALTH_STATUS.WARNING ? '警告' : '高危')
   process.stdout.write(`\n=== DSH 插件集群治理看板 (目标宿主: ${targetVer} | 全局 DSH: ${hostInfo?.version || '未知'} | 幽灵代际: ${envData.ghostHost?.verdict || 'unknown'}) ===\n`)
+  // 自明性三条：名称列按最长名称取宽、不截断（旧实现切到 26 字符，dsh-client-ui-task-board 与
+  // dsh-client-ui-task-board-github 在看板上都成了 @linxin666/dsh-client-ui-t）；问题文本只在终端里按屏宽截且带「…」标记，重定向给
+  // 代理读时给全文；同名多行（装在多个 profile 或多份拷贝）时平台列补 profile，读者分得清哪行是哪份。
+  const tty = Boolean(process.stdout.isTTY && process.stdout.columns > 0)
+  const nameWidth = Math.max(28, ...items.map((r) => r.name.length))
+  const cut = (text, max) => (text.length <= max ? text : `${text.slice(0, Math.max(1, max - 1))}…`)
+  // 同名多行时补 profile：默认 profile（web、desktop）与平台同名不必重复写，只有非默认 profile 或
+  // 同平台出现多份（desktop 与 desktop-diag2）才写成「平台:profile」
+  const whereOf = (r, list, dup) => {
+    if (!dup) return r.platform
+    const samePlatform = list.some((o) => o !== r && o.name === r.name && o.platform === r.platform)
+    return r.profile && (samePlatform || (r.profile !== 'web' && r.profile !== 'desktop')) ? `${r.platform}:${r.profile}` : r.platform
+  }
   const printSection = (title, list) => {
     if (!list.length) return
     process.stdout.write(`\n┌─ ${title} (${list.length})\n`)
+    const count = new Map()
+    for (const r of list) count.set(r.name, (count.get(r.name) || 0) + 1)
+    const wheres = list.map((r) => whereOf(r, list, count.get(r.name) > 1))
+    const whereWidth = Math.max(6, ...wheres.map((w) => w.length))
+    let i = 0
     for (const r of list) {
       const score = (r.score === null ? 'n/a' : `${r.score}/100`).padEnd(7)
-      process.stdout.write(`│ ${r.name.slice(0, 26).padEnd(28)} ${r.platform.padEnd(6)} ${(r.state + '/' + healthLabel(r.healthStatus)).padEnd(12)} ${r.buildStatus.padEnd(8)} ${score} ${(r.issues[0] || '正常健康').slice(0, 32)}\n`)
+      const issue = boardIssueText(r)
+      const where = wheres[i++]
+      const used = `│ ${''.padEnd(nameWidth)} ${''.padEnd(whereWidth)} ${''.padEnd(12)} ${''.padEnd(8)} ${score} `.length
+      process.stdout.write(`│ ${r.name.padEnd(nameWidth)} ${where.padEnd(whereWidth)} ${(r.state + '/' + healthLabel(r.healthStatus)).padEnd(12)} ${r.buildStatus.padEnd(8)} ${score} ${tty ? cut(issue, Math.max(24, process.stdout.columns - used)) : issue}\n`)
     }
   }
   printSection('一、运行中 (RUNNING)', byState.running)
@@ -620,11 +723,17 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   printSection('三、已安装 Web', byPlatform.web.filter((x) => x.sourceType !== 'WORKSPACE'))
   printSection('四、已安装 Desktop (APP)', byPlatform.app.filter((x) => x.sourceType !== 'WORKSPACE'))
   printSection('五、已禁用 (DISABLED)', byState.disabled)
-  process.stdout.write(`\n【统计】共 ${total} | 健康: ${healthy} | 需优化: ${warning} | 高危: ${broken}\n`)
+  process.stdout.write(`\n【统计】共 ${total} | 健康: ${healthy} | 需优化: ${warning} | 高危: ${broken}${unauded ? ` | 未体检: ${unauded}（没有可审目录，不计入健康）` : ''}\n`)
+  if (summary.hostLogStale?.droppedRuns.length) {
+    const s = summary.hostLogStale
+    process.stdout.write(`【宿主日志】已忽略 ${s.droppedRuns.length} 份旧日志的 ${s.droppedEntries} 条记录（不挂到现装插件上）：\n`)
+    for (const r of s.droppedRuns) process.stdout.write(`  - ${r.file}：${r.entries} 条，${r.reason}\n`)
+  }
   if (performanceRanking.length) {
-    process.stdout.write(`【启动与性能告警 Top】共 ${performanceRanking.length} 个插件存在启动/性能扣分：\n`)
+    const plugins = new Set(performanceRanking.map((p) => p.name)).size
+    process.stdout.write(`【启动与性能告警 Top】共 ${performanceRanking.length} 条（${plugins} 个插件，按 profile 或安装位置分行）存在启动/性能扣分：\n`)
     for (const p of performanceRanking.slice(0, 8)) {
-      process.stdout.write(`  - ${p.name.padEnd(28)} perf=${String(p.performanceScore).padStart(3)}/100  ${p.perfIssues[0] || ''}\n`)
+      process.stdout.write(`  - ${p.name.padEnd(Math.max(28, ...performanceRanking.map((x) => x.name.length)))} [${p.profile ?? 'workspace'}] perf=${String(p.performanceScore).padStart(3)}/100  ${p.perfIssues[0] || ''}\n`)
     }
   }
   if (args.prReady) {

@@ -215,3 +215,60 @@ test('seams：指南部分读不到时结论文案点明覆盖范围，不误称
   assert.ok(r.conclusion.text.includes('没读到'), '结论文案必须点明指南侧未全核查')
   assert.ok(!r.conclusion.text.includes('无指南根'), '已读到指南就不能说「无指南根」')
 })
+
+// ---- 2026-12-19：软链包目录、读不出的文件、证据绝对路径 ----
+
+test('索引走软链：包目录是软链时符号照样命中，旧实现报不存在', () => {
+  if (process.platform === 'win32') return { skipped: 'Windows 建软链需要特权' }
+  const root = tmpPluginDir('hi-symlink')
+  const store = tmpPluginDir('hi-symlink-store')
+  const pkg = path.join(store, 'real-pkg', 'lib')
+  fs.mkdirSync(pkg, { recursive: true })
+  fs.writeFileSync(path.join(pkg, 'index.js'), 'export function linkedOnlySymbol() { return 1 }\n')
+  fs.writeFileSync(path.join(root, 'a.js'), 'export function plainSymbol() { return 2 }\n')
+  // pnpm 布局：node_modules 下的包目录与包文件都是软链；同一真实目录挂两个名字只算一份
+  const scope = path.join(root, 'node_modules')
+  fs.mkdirSync(scope, { recursive: true })
+  fs.symlinkSync(path.join(store, 'real-pkg'), path.join(scope, 'real-pkg'), 'dir')
+  fs.symlinkSync(path.join(store, 'real-pkg'), path.join(scope, 'alias-pkg'), 'dir')
+  fs.symlinkSync(path.join(root, 'a.js'), path.join(scope, 'a-link.js'), 'file')
+  const index = buildHostIndex([root, scope], { version: '0.0.0-test' })
+  assert.strictEqual(index.fileCount, 2, `两个真实文件：${JSON.stringify(index.files)}`)
+  assert.deepStrictEqual(index.unreadable, [])
+  const linked = querySymbol(index, 'linkedOnlySymbol')
+  assert.strictEqual(linked.status, SYMBOL_TEXT_PRESENCE.TEXT_PRESENT, '软链包目录里的符号不能报不存在')
+  assert.strictEqual(linked.hitFiles, 1)
+  assert.strictEqual(linked.evidence[0].abs, path.join(scope, 'alias-pkg', 'lib', 'index.js'), '证据给磁盘上的绝对路径')
+  assert.strictEqual(querySymbol(index, 'plainSymbol').hitFiles, 1, '软链文件与原文件是同一份，不翻倍')
+})
+
+test('索引证据带绝对路径；列到却读不出内容的文件如实披露、不计入已扫文件数', () => {
+  const root = fakeHost('hi-abs-evidence', { files: 3 })
+  const index = buildHostIndex([root], { version: '0.0.0-test' })
+  const hit = querySymbol(index, 'defineTool')
+  assert.strictEqual(hit.status, SYMBOL_TEXT_PRESENCE.TEXT_PRESENT)
+  // file 是「搜索根序号/相对路径」的内部编码（0/lib/…），读者得自己对 checkedWhere 才知道 0 是哪
+  assert.ok(hit.evidence[0].file.startsWith('0/'), hit.evidence[0].file)
+  assert.strictEqual(hit.evidence[0].abs, path.join(root, 'lib', 'm2.js'))
+  assert.ok(fs.existsSync(hit.evidence[0].abs), 'abs 必须是磁盘上真实存在的路径')
+  assert.ok(!('unreadableFiles' in hit), '没有读不出的文件时不带该字段')
+
+  if (process.platform !== 'win32' && !(typeof process.getuid === 'function' && process.getuid() === 0)) {
+    fs.chmodSync(path.join(root, 'lib', 'm1.js'), 0o000)
+    let partial
+    try { partial = buildHostIndex([root], { version: '0.0.0-test' }) }
+    finally { fs.chmodSync(path.join(root, 'lib', 'm1.js'), 0o644) }
+    assert.strictEqual(partial.fileCount, 2, '读不出的文件不算进已扫文件数')
+    assert.deepStrictEqual(partial.unreadableFiles.map((u) => u.file), ['0/lib/m1.js'])
+    const zero = querySymbol(partial, 'v0')
+    assert.strictEqual(zero.unreadableFiles, 1, '零命中要带读不出的文件数，不能当全量不存在')
+  }
+})
+
+test('seams：宿主侧证据每条都带可直达的绝对路径', () => {
+  const host = fakeHost('hi-seams-abs', { files: 12, needle: 'seamsAbsNeedle' })
+  const r = querySeams('seamsAbsNeedle', { guideRoot: tmpPluginDir('hi-seams-abs-guide'), hostInfo: { location: host, version: '0.0.0-test' } })
+  assert.strictEqual(r.hostEvidence.status, SYMBOL_TEXT_PRESENCE.TEXT_PRESENT)
+  assert.strictEqual(r.hostEvidence.evidence.length, 1)
+  assert.strictEqual(r.hostEvidence.evidence[0].abs, path.join(host, 'lib', 'm11.js'))
+})

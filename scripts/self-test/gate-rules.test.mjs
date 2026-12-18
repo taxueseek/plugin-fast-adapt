@@ -9,7 +9,7 @@ import { test } from './harness.mjs'
 import { scaffoldPlugin } from '../scaffold.mjs'
 import { runWriteGate } from '../write-gate.mjs'
 import { probeEnvironment } from '../env-doctor.mjs'
-import { checkPluginManifest, checkNamingProjection, scanHardcodedSecrets } from '../lib/gate-rules.mjs'
+import { checkPluginManifest, checkNamingProjection, scanHardcodedSecrets, checkHardcodedSecrets } from '../lib/gate-rules.mjs'
 import { readPackageJson } from '../lib/package-json.mjs'
 import { tmpPluginDir } from './harness.mjs'
 
@@ -142,4 +142,70 @@ test('出生证集成：三条坏样本各退一门判红，干净骨架六门�
   const g3 = await runWriteGate(badSecret.outDir, { detectEnv: gateEnvWithoutDsh })
   assert.strictEqual(g3.verdict, 'fail')
   assert.strictEqual(gateOf(g3, 'secrets').pass, false)
+})
+
+// ---- 2026-12-19 实测漏判与误判：带前缀的密钥名、占位值、重复计数、读不到当零命中 ----
+
+test('密钥门：带前缀的密钥名与带引号的键都要命中（app_secret、db_password、authToken、"api_key"）', () => {
+  const dir = tmpPluginDir('secret-prefixed')
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'src', 'config.ts'), [
+    "export const a = { app_secret: 'ZmFrZS1zZWNyZXQtMTIzNDU2Nzg5MA' }",
+    "export const b = { db_password: 'hunter2hunter2hunter2' }",
+    "export const c = { jwt_secret: 'abcdefghijklmnopqrstuvwxyz012345' }",
+    "export const d = { authToken: 'eyJhbGciOiJIUzI1NiJ9eyJzdWIiOiIxMjM0NTY3ODkwIn0' }",
+    "export const e = { DB_PASSPHRASE: 'correct-horse-battery-staple' }",
+    '',
+  ].join('\n'))
+  fs.writeFileSync(path.join(dir, 'config.json'), '{ "api_key": "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456", "db_password": "correct-horse-battery" }\n')
+  const scan = scanHardcodedSecrets(dir)
+  const byLine = new Set(scan.hits.map((h) => `${h.file}:${h.line}`))
+  for (const at of ['src/config.ts:1', 'src/config.ts:2', 'src/config.ts:3', 'src/config.ts:4', 'src/config.ts:5', 'config.json:1']) {
+    assert.ok(byLine.has(at), `${at} 应命中：${JSON.stringify(scan.hits)}`)
+  }
+  assert.strictEqual(scan.hits.filter((h) => h.file === 'config.json').length, 2, 'JSON 同一行的两个带引号键各记一条')
+  assert.ok(scan.hits.every((h) => h.pattern === 'secret-assign'))
+  assert.ok(!JSON.stringify(scan.hits).includes('hunter2'), '命中信息不许回显密钥原文')
+})
+
+test('密钥门：占位值不是密钥；同一个字面量只记一条', () => {
+  const dir = tmpPluginDir('secret-placeholders')
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'src', 'config.ts'), [
+    "export const f = { api_key: 'your-api-key-here' }",
+    "export const g = { password: 'placeholder' }",
+    "export const h = { password: 'password' }",
+    "export const i = { apiToken: 'xxxxxxxxxxxxxxxxxxxx' }",
+    "export const j = { client_secret: '<your-client-secret>' }",
+    "export const k = { apiKey: process.env.PROBE_KEY ?? 'fallback-not-a-secret' }",
+    "export const l = { clientSecret: 'sk-ant-0123456789abcdef0123456789abcdef' }",
+    "export const m = { db_password: 'hunter2hunter2hunter2' }",
+    "export const n = { apiKey: 'ghp_Ab1Ab1Ab1Ab1Ab1Ab1Ab1Ab1' }",
+    '',
+  ].join('\n'))
+  const scan = scanHardcodedSecrets(dir)
+  // l 与 n 各是一个字面量：前缀形态先记，赋值形态的同一区间不重复记
+  assert.deepStrictEqual(scan.hits.map((h) => [h.line, h.pattern]), [[7, 'sk-prefix'], [8, 'secret-assign'], [9, 'gh-prefix']], `占位值被当密钥或同一字面量重复计数：${JSON.stringify(scan.hits)}`)
+})
+
+test('密钥门：子目录读不到时判不完整、不给通过', () => {
+  if (process.platform === 'win32') return { skipped: 'Windows 上 chmod 000 不阻止读取' }
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return { skipped: 'root 无视目录权限位' }
+  const dir = tmpPluginDir('secret-unreadable')
+  fs.mkdirSync(path.join(dir, 'creds'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const name = "x"\n')
+  fs.writeFileSync(path.join(dir, 'creds', 'real.ts'), 'export const k = { api_key: "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" }\n')
+  fs.chmodSync(path.join(dir, 'creds'), 0o000)
+  let gate
+  try { gate = checkHardcodedSecrets(dir) }
+  finally { fs.chmodSync(path.join(dir, 'creds'), 0o755) }
+  assert.strictEqual(gate.pass, false, `目录读不到不能判零命中：${JSON.stringify(gate)}`)
+  assert.strictEqual(gate.incomplete, true)
+  assert.match(gate.detail, /密钥扫描不完整.*creds\/.*EACCES/)
+  assert.deepStrictEqual(gate.unreadable.map((u) => u.dir), ['creds'])
+  // 恢复可读后扫得到里面那一行
+  const recovered = checkHardcodedSecrets(dir)
+  assert.strictEqual(recovered.pass, false)
+  assert.strictEqual(recovered.incomplete, undefined)
+  assert.deepStrictEqual(recovered.hits.map((h) => h.file), ['creds/real.ts'])
 })

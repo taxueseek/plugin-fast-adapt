@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { printJson, satisfiesRange, packageBase, parseVersion, isDshHostPackage, isPluginForm } from './lib/scanner.mjs'
 import { scanPluginFromGuideRoot } from './code-scan.mjs'
-import { createPluginSnapshot } from './lib/plugin-snapshot.mjs'
+import { createPluginSnapshot, extractImportsFast } from './lib/plugin-snapshot.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
 import { packageOnHost, resolvePackageSubpathOnHost, hasHostPackage } from './lib/host-scope.mjs'
 import { probeHostCapabilities } from './lib/host-capabilities.mjs'
@@ -96,6 +96,34 @@ function hasUnmanagedSetInterval(scanned) {
   const { code, mask } = scanned._lexical
   for (const m of code.matchAll(/(?:^|[^.\w$])setInterval\s*\(/g)) {
     if (mask[m.index + m[0].indexOf('setInterval')] === 0) return true
+  }
+  return false
+}
+
+// 静态/动态 import 与 require 三种形态的 child_process 引入；只做原始文本预筛，不触发词法扫描。
+const CHILD_PROCESS_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"](?:node:)?child_process['"]/
+
+/** 沿 Node 解析规则从引用文件所在目录逐级向上找 node_modules/<包名>/package.json，找到给目录，找不到给 null。 */
+function resolvesFromPlugin(fromDir, pkgName) {
+  const segs = String(pkgName).split('/')
+  for (let dir = fromDir; ; dir = path.dirname(dir)) {
+    const cand = path.join(dir, 'node_modules', ...segs)
+    try { if (fs.existsSync(path.join(cand, 'package.json'))) return cand } catch {}
+    if (path.dirname(dir) === dir) return null
+  }
+}
+
+/**
+ * 开发依赖是否跟上了宿主的 React 主版本。开发依赖只决定本地构建与类型检查用哪一版：
+ * @types/react "~19.3.2" 对宿主 19.3.1 只是类型比运行时新一个补丁号，按严格 semver 判「不覆盖」会让
+ * 同一个插件在 web 端判健康、在桌面端判需优化（2026-12-18 实录 8 条）。判据：任一 `||` 分支的下界
+ * 主版本等于宿主主版本，或该分支覆盖 <主版本>.0.0。解析不出下界时回退严格判定。
+ */
+function devRangeCoversMajor(range, major) {
+  for (const clause of String(range).split('||')) {
+    const lower = clause.trim().match(/^(?:[\^~>=v\s]*)?(\d+)(?:\.(\d+))?/)
+    if (!lower) continue
+    if (Number(lower[1]) === major || satisfiesRange(`${major}.0.0`, clause.trim())) return true
   }
   return false
 }
@@ -201,6 +229,26 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
     ? pkg.exports['./client'].replace(/^\.\//, '')
     : (typeof pkg.exports?.['./client']?.default === 'string' ? pkg.exports['./client'].default.replace(/^\.\//, '') : null)
 
+  // 独立进程垫片：被本包另一个文件按「文件名字面量」引用、引用方导入 child_process、且自身没有被任何文件
+  // import 的源文件，是 spawn 出去的子进程脚本（2026-12-18 实录：dsh-agy-link dist/mcp-sanitize.mjs 由
+  // dist/index.js 按名落盘后拉起，在子进程里挂 SIGINT/SIGTERM，被「外部生命周期资源未闭环注销」判 HIGH）。
+  // 它不装载进宿主，进程退出即释放：生命周期配对与模块顶层状态两条规则对它不成立。入口文件不算垫片。
+  const spawnedHelperNames = new Set(), importedNames = new Set()
+  for (const entry of snap.entries) {
+    // 相对说明符三种形态都算被 import：from、动态 import()、require，外加不带 from 的副作用导入 import './x'
+    const specs = extractImportsFast(entry.source).map((i) => i.source)
+    for (const m of entry.source.matchAll(/\bimport\s*['"]([^'"\n]{1,200})['"]/g)) specs.push(m[1])
+    for (const spec of specs) if (spec.startsWith('.')) importedNames.add(path.basename(spec))
+    if (!CHILD_PROCESS_IMPORT.test(entry.source)) continue
+    for (const s of (entry.bundled ? entry.scanFull() : entry.scanAudit()).strings) {
+      if (/^[A-Za-z0-9_.@/-]+\.(?:mjs|cjs|js|ts)$/.test(s.value)) spawnedHelperNames.add(path.basename(s.value))
+    }
+  }
+  const isSpawnedHelper = (entry) => {
+    const base = path.basename(entry.rel)
+    return !scriptRoles.entryFiles.has(entry.normRel) && spawnedHelperNames.has(base) && !importedNames.has(base) && !importedNames.has(base.replace(/\.[^.]+$/, ''))
+  }
+
   for (const entry of snap.entries) {
     const { rel, normRel, source, bundled } = entry
     const isClientFile = /(?:^|[\\/])(?:client|web|ui)(?:[\\/]|\.|$)|\.client\.[jt]sx?$|\.tsx$/i.test(rel)
@@ -209,8 +257,9 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
     const isTypeDeclaration = /\.d\.ts$/i.test(rel)
     const isRuntimeImport = (i) => i.kind !== 'type' && !isTypeDeclaration
     const standaloneCli = isStandaloneCliFile(normRel, source, scriptRoles)
+    const separateProcess = standaloneCli || isSpawnedHelper(entry)
     const scanned = entry.scanAudit()
-    if (!bundled) sourceFiles.push({ file: normRel, source, lexical: scanned._lexical, standaloneCli })
+    if (!bundled) sourceFiles.push({ file: normRel, source, lexical: scanned._lexical, standaloneCli, separateProcess })
 
     const callNames = new Set(scanned.calls.map((c) => c.name))
     const memberNames = new Set(scanned.memberAccess.map((m) => m.member))
@@ -263,8 +312,17 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
           ? { status: hasHostPackage(hostInfoResolved.asarPackages, base) ? HOST_PRESENCE.PRESENT : HOST_PRESENCE.ABSENT, checkedWhere: `app.asar/dsh/node_modules/${base}` }
           : packageOnHost(base, hostInfoResolved)
         if (check.status === HOST_PRESENCE.ABSENT) {
-          add('resilience', 'HIGH', rel, `引用了本地宿主不存在的套件包 (${base})`, `该包在当前本地宿主 (${hostInfoResolved.version || '未知版本'}) 中物理不存在（检查位置: ${check.checkedWhere}）。`)
-          deduct('resilience', 50, 15)
+          // 宿主包面没有 ≠ 装载会失败：先沿 Node 解析规则从引用文件逐级向上找，插件自带的 peer 副本、
+          // profile 共享农场都能解析到（2026-12-18 实录：web 端 @deepseek-ai/dsh-hooks-claude-code 引用的
+          // dsh-hook-protocol 装在同 profile 的 node_modules 里、插件正常运行，却被判 HIGH 高危；
+          // 桌面端同一引用确实无处可解析，仍是 HIGH）。
+          const localCopy = resolvesFromPlugin(path.dirname(entry.file), base)
+          if (localCopy) {
+            add('resilience', 'INFO', rel, `引用了非宿主包面的 @deepseek-ai 包 (${base})`, `该包不在本地宿主 (${hostInfoResolved.version || '未知版本'}) 的包面里（检查位置: ${check.checkedWhere}），但从插件目录可解析到 ${localCopy}——装载不会因此失败；留意这份副本与宿主的版本漂移。`)
+          } else {
+            add('resilience', 'HIGH', rel, `引用了本地宿主不存在的套件包 (${base})`, `该包在当前本地宿主 (${hostInfoResolved.version || '未知版本'}) 中物理不存在（检查位置: ${check.checkedWhere}）。`)
+            deduct('resilience', 50, 15)
+          }
         } else if (!hostInfoResolved.asarPackages && rawPkg !== base) {
           const sub = resolvePackageSubpathOnHost(rawPkg, hostInfoResolved)
           if (sub.reason === 'subpath-not-exported') {
@@ -289,7 +347,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
       for (const c of convs) if (!hostLibTextResolved.includes(c)) add('resilience', 'INFO', rel, `工具描述里的宿主路径约定 ${c} 在宿主代码零命中`, '可能是旧版宿主消亡的约定，请核对官方仓库或实际宿主。')
     }
 
-    if (pluginForm && !standaloneCli) {
+    if (pluginForm && !separateProcess) {
       const hasListener = [...chainNames].some((c) => UNMANAGED_LISTENER_CHAINS.has(c)) || hasUnmanagedDotOnCall(scanned, callNames) || hasUnmanagedSetInterval(scanned)
       if (hasListener && !memberNames.has('dispose') && !callNames.has('clearInterval') && !callNames.has('clearTimeout') && !callNames.has('off') && !chainNames.has('effect.dispose') && !memberNames.has('effect')) {
         add('lifecycle', 'MEDIUM', rel, '事件监听或定时器未绑定清理逻辑', 'Cordis 插件重载时未清理的外部监听与原生 setInterval 会泄漏，建议注册进 ctx.effect 或提供 dispose。', { priority: 'P1' })
@@ -379,7 +437,10 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
       if (!bag || typeof bag !== 'object') continue
       for (const dep of names) {
         const r = bag[dep]
-        if (typeof r === 'string' && r.trim() && !r.includes('*') && !satisfiesRange(reqReact, r)) (field === 'dependencies' ? bundledOld : rangeOld).push(`${field}.${dep}: "${r}"`)
+        if (typeof r === 'string' && r.trim() && !r.includes('*') && !satisfiesRange(reqReact, r)) {
+          if (field === 'devDependencies' && devRangeCoversMajor(r, reqReactMajor)) continue
+          ;(field === 'dependencies' ? bundledOld : rangeOld).push(`${field}.${dep}: "${r}"`)
+        }
       }
     }
     const reactHost = targetVer || hostInfoResolved?.version || '未知版本'

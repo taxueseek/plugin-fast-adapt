@@ -24,7 +24,7 @@ node scripts/seams.mjs <包名或符号>                 # 指南 × 接缝表 �
 node scripts/seams.mjs --diff <旧版本> <新版本>     # 两个版本的符号增删与命中面变化
 ```
 
-- 宿主侧查的是按版本留存的符号索引：命中给文件与行号证据（`hostEvidence.evidence`），并披露扫描规模（`filesScanned`）与超 2MB 的跳过数（`index.skippedFiles`）。换宿主版本重建一次，之后查询毫秒级。
+- 宿主侧查的是按版本留存的符号索引：命中给文件与行号证据（`hostEvidence.evidence`），每条带 `abs` 绝对路径可直接打开；`file` 是「搜索根序号/相对路径」的内部编码（如 `0/node_modules/…`），根序号对应 `checkedWhere` 列出的顺序。同时披露扫描规模（`filesScanned`）、超过大小上限的跳过数（`index.skippedFiles`），以及读不到的子目录数与文件数（`unreadableDirs`、`unreadableFiles`，有它们时零命中只说明已扫范围内没有）。换宿主版本重建一次，之后查询毫秒级。
 - 结论直接看 `conclusion.text`，它已经把「指南怎么说」和「宿主实测到什么」合成一句，不要自己拼。
 - 指南侧看 `guide.state`：只有 `loaded` 才配说「指南未提及」；`empty`（根可读但一份指南都没有）、`no-root`（本机没有指南根）、`unreadable`（读不到，`guide.error` 给原因）都是这一路没核查，结论会改口并给补法。
 - `--diff` 缺任一版本的索引会如实报不可用并以退出码 2 结束（索引按宿主版本留存，本机没装过旧版就没有旧版索引），不要把「没报错」当成「没差异」。

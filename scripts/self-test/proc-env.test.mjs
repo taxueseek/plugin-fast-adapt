@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test, tmpPluginDir } from './harness.mjs'
 import { cleanGitEnv, diagnoseGitConfigGroup, gitChildEnv, removeDirSafely } from '../lib/proc-env.mjs'
 
@@ -149,4 +150,105 @@ test('适配：技能引用的上游权威来源都在稀疏面里（防文档�
   assert.strictEqual(verifyAuthoritySource(dir, 'docs/upgrade-guide').present, true)
   assert.strictEqual(verifyAuthoritySource(dir, 'docs/defensive-patterns').present, false)
 
+})
+
+// ---- 2026-12-19：链接 worktree 的钩子环境把仓库定向变量带进子进程，自检的临时仓库用例改写了调用方仓库 ----
+
+test('proc-env：钩子注入的仓库定向变量被剥离，其余 GIT_* 单键不动', () => {
+  const hookEnv = {
+    PATH: process.env.PATH,
+    GIT_DIR: '/repo/.git/worktrees/wt',
+    GIT_INDEX_FILE: '/repo/.git/worktrees/wt/index',
+    GIT_WORK_TREE: '/repo-wt',
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_AUTHOR_DATE: '@1 +0800',
+    GIT_COMMITTER_EMAIL: 'c@c',
+    GIT_EDITOR: ':',
+    GIT_EXEC_PATH: '/opt/git/libexec',
+    GIT_CONFIG_NOSYSTEM: '1',
+  }
+  const result = gitChildEnv(hookEnv)
+  for (const k of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_EMAIL']) {
+    assert.strictEqual(result.env[k], undefined, `${k} 必须被剥离`)
+  }
+  assert.ok(result.stripped.includes('GIT_DIR') && result.stripped.includes('GIT_INDEX_FILE'), '剥离清单要如实报出')
+  assert.strictEqual(result.env.GIT_EDITOR, ':')
+  assert.strictEqual(result.env.GIT_EXEC_PATH, '/opt/git/libexec')
+  assert.strictEqual(result.env.GIT_CONFIG_NOSYSTEM, '1')
+  assert.strictEqual(result.repaired, false, 'repaired 只表示配置组修复，不混进剥离')
+  assert.strictEqual(hookEnv.GIT_DIR, '/repo/.git/worktrees/wt', '调用方对象保持原样')
+  const plain = { PATH: process.env.PATH }
+  assert.strictEqual(gitChildEnv(plain).env, plain, '干净环境返回同一个对象（既有契约）')
+})
+
+test('proc-env：链接 worktree 的 pre-commit 环境不再带偏临时仓库（事故形态端到端回归）', () => {
+  let gitOk = true
+  try { execFileSync('git', ['--version'], { stdio: 'ignore' }) } catch { gitOk = false }
+  if (!gitOk) return { skipped: '本机 git 不可用' }
+  const base = { ...process.env }
+  for (const k of Object.keys(base)) if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|PREFIX|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|AUTHOR_|COMMITTER_)/.test(k)) delete base[k]
+  const rootDir = tmpPluginDir('hookenv-cases')
+  const g = (cwd, args, env = base) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, env, encoding: 'utf8' })
+  const procEnvUrl = pathToFileURL(path.resolve(import.meta.dirname, '..', 'lib', 'proc-env.mjs')).href
+
+  const runCase = (name, { clean }) => {
+    const repo = path.join(rootDir, `repo-${name}`)
+    fs.mkdirSync(repo, { recursive: true })
+    g(repo, ['init', '-q'])
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n')
+    g(repo, ['add', '-A'])
+    g(repo, ['commit', '-qm', 'base'])
+    const wt = `${repo}-wt`
+    g(repo, ['worktree', 'add', '-q', wt, '-b', `probe-${name}`])
+    const work = path.join(rootDir, `work-${name}`)
+    const bare = path.join(rootDir, `bare-${name}`)
+    const scratch = path.join(rootDir, `scratch-${name}`)
+    for (const d of [work, scratch]) fs.mkdirSync(d, { recursive: true })
+    // 与 fleet.test.mjs 的 pr-gate 用例同形：init --bare、配测试身份、commit、push -u origin
+    const probe = path.join(rootDir, `probe-${name}.mjs`)
+    fs.writeFileSync(probe, [
+      `import { cleanGitEnv } from ${JSON.stringify(procEnvUrl)}`,
+      "import { execFileSync } from 'node:child_process'",
+      "import fs from 'node:fs'",
+      'if (!process.env.PFA_PROBE_NO_CLEAN) process.env = cleanGitEnv(process.env)',
+      "const run = (args, cwd) => { try { execFileSync('git', args, { cwd, env: process.env, stdio: 'ignore' }) } catch {} }",
+      'const { PFA_BARE: bare, PFA_WORK: work, PFA_SCRATCH: scratch } = process.env',
+      "run(['init', '--bare', bare], scratch)",
+      "run(['init', '-q'], work)",
+      "fs.writeFileSync(work + '/x.txt', 'x')",
+      "run(['config', 'user.email', 'test@example.com'], work)",
+      "run(['config', 'user.name', 'Test'], work)",
+      "run(['add', '-A'], work)",
+      "run(['remote', 'add', 'origin', bare], work)",
+      "run(['commit', '--no-verify', '-qm', 'init'], work)",
+      "run(['push', '-u', 'origin', 'HEAD'], work)",
+      '',
+    ].join('\n'))
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit')
+    fs.writeFileSync(hook, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(probe)}\n`)
+    fs.chmodSync(hook, 0o755)
+    fs.writeFileSync(path.join(wt, 'b.txt'), 'b\n')
+    g(wt, ['add', '-A'])
+    let threw = false
+    try {
+      g(wt, ['commit', '-qm', 'probe-change'], { ...base, PFA_WORK: work, PFA_BARE: bare, PFA_SCRATCH: scratch, ...(clean ? {} : { PFA_PROBE_NO_CLEAN: '1' }) })
+    } catch { threw = true }
+    let localConfig = ''
+    try { localConfig = g(repo, ['config', '--local', '--list']) } catch {}
+    let branchLog = null
+    try { branchLog = g(repo, ['log', '--format=%s', `probe-${name}`]).trim().split('\n') } catch {}
+    let workLog = null
+    try { workLog = execFileSync('git', ['-C', work, 'log', '-1', '--format=%s'], { encoding: 'utf8', env: base }).trim() } catch {}
+    return { threw, localConfig, branchLog, workLog }
+  }
+
+  const cleaned = runCase('clean', { clean: true })
+  assert.deepStrictEqual(cleaned.branchLog, ['probe-change', 'base'], '钩子里临时仓库的 git commit 不能写进调用方分支')
+  assert.ok(!/^user\./m.test(cleaned.localConfig), `临时仓库的测试身份不能写进调用方 config：\n${cleaned.localConfig}`)
+  assert.ok(!/^core\.bare=true/m.test(cleaned.localConfig), 'core.bare 不能被改成 true')
+  assert.strictEqual(cleaned.workLog, 'init', '钩子里的临时仓库应照常完成自己的提交（用例不是空跑）')
+
+  // 对照：不净化时同一钩子形态真的会改写调用方仓库——证明这条用例抓得住回归
+  const raw = runCase('raw', { clean: false })
+  const corrupted = raw.threw || /^user\.|^core\.bare=true/m.test(raw.localConfig) || JSON.stringify(raw.branchLog) !== '["probe-change","base"]'
+  assert.ok(corrupted, `不净化应复现事故：threw=${raw.threw} config=${JSON.stringify(raw.localConfig)} branch=${JSON.stringify(raw.branchLog)}`)
 })

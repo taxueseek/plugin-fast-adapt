@@ -38,7 +38,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 - **退出码**：`0` 干净；`2` 有 critical/high 命中、typecheck/单测/真冷启动失败，或 `--strict` 下扫描未覆盖到目标版本。
 - **共享内核**：`run.mjs`、`fleet-sweep.mjs`、`write-gate.mjs` 与原生插件工具统一走 `scripts/lib/engine.mjs`；`run.mjs` 默认产出 `fixPlan`（dry-run），客户端插件（声明 `dsh.client`）自动附带 `cuaVerifyPlan`，`--fix --apply` 才先备份再落盘。
 - **零等待缓存**：ASAR 头表、桌面宿主能力、宿主签名快照与三元版本账本（Plugin × Host × Skill）均自动缓存；内容指纹（递归路径 + mtime + size）失效，源码未变且三元版本一致时 `run.mjs` 毫秒级直通；指南解析本地快照优先，网络失败不阻断显式目标扫描。
-- **宿主符号索引**：每个宿主版本一份（`host-index/v<版本>.json.gz`），`seams.mjs` 查符号只读索引，命中给文件与行号证据；换宿主版本时重建一次，之后查询毫秒级。索引覆盖整个搜索范围，不再有「扫到 300 个文件就收工」的假阴性；超 2MB 文件不进索引，跳过数量在输出里披露。
+- **宿主符号索引**：每个宿主版本一份（`host-index/v<版本>.json.gz`），`seams.mjs` 查符号只读索引，命中给文件、行号与绝对路径（`abs`）证据；换宿主版本时重建一次，之后查询毫秒级。索引覆盖整个搜索范围，不再有「扫到 300 个文件就收工」的假阴性；软链包目录照常跟进；超 2MB 文件与读不到的目录、文件不进索引，数量在输出里披露。
 
 ## 原生插件形态
 
@@ -59,7 +59,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 参考文档：`references/user-guide.md`、`references/legacy-migration-sop.md`、`references/heuristics.md`、`references/incident-ledger.md`、`references/ci-snippet.md`。
 
 ```sh
-npm test              # 435 项断言（零网络、零外部依赖）
+npm test              # 456 项断言（零网络、零外部依赖）
 npm run docs:sync     # 同步断言数到文档
 ```
 

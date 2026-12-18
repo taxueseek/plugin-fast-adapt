@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, tmpPluginDir } from './harness.mjs'
-import { STANDARDS_RULES, scanStandards, standardsScore, collectEntryExports, findUnpairedLifecycleResources } from '../lib/standards.mjs'
+import { STANDARDS_RULES, scanStandards, standardsScore, collectEntryExports, findUnpairedLifecycleResources, isTestFile } from '../lib/standards.mjs'
 import { planPeerFix, PEER_ONLY_PACKAGES } from '../lib/peer-fix.mjs'
 import { prepareLexicalView } from '../lib/scanner.mjs'
 
@@ -698,4 +698,66 @@ test('SKILL.md 规则枚举与 lib/standards.mjs 规则表双向一致（防文�
   const docIds = m[2].split('、').map((s) => s.trim()).filter(Boolean).sort()
   const tableIds = STANDARDS_RULES.map((r) => r.id).sort()
   assert.deepStrictEqual(docIds, tableIds, 'SKILL.md 枚举的规则 id 集合与规则表不一致——加删规则必须同步这一行（dbea17d 一笔加三条只写「第 5 条」的教训）')
+})
+
+// ---- 2026-12-19 实机误报收口：测试文件、同一状态重复计数、spawn 垫片三处此前无断言覆盖 ----
+
+test('规则不扫测试文件：测试里给全局赋 mock 不算共享状态违规（2026-12-18 dsh-pet 实录）', () => {
+  const testFile = {
+    file: 'src/client/renderers/live2d/runtime.test.ts',
+    source: [
+      "describe('ensureLive2dVendor', () => {",
+      "  it('short-circuits on the existing global', async () => {",
+      '    const vendor = { marker: true }',
+      '    window.__dshPetLive2d = vendor',
+      '    expect(vendor).toBeTruthy()',
+      '  })',
+      '})',
+    ].join('\n'),
+  }
+  const prodFile = { file: 'src/client/apply-guard.ts', source: 'export function a() { window.__realLeak = 1 }\n' }
+  const hits = scan([testFile, prodFile]).findings.filter((f) => f.rule === 'shared-state-no-owner')
+  assert.deepStrictEqual(hits.map((h) => h.file), ['src/client/apply-guard.ts'], `测试文件里的全局 mock 被判了违规：${JSON.stringify(hits.map((h) => [h.file, h.line]))}`)
+
+  for (const f of ['src/a.spec.ts', 'tests/x.ts', 'src/__tests__/y.ts', 'src\\__mocks__\\z.ts', 'lib\\w.test.js']) {
+    assert.ok(isTestFile(f), `${f} 应识别为测试文件`)
+  }
+  for (const f of ['src/contest.ts', 'src/latest/index.ts', 'src/testify.js', 'src/testing/helper.ts']) {
+    assert.ok(!isTestFile(f), `${f} 只是名字里带 test 字样，不是测试文件`)
+  }
+})
+
+test('规则 shared-state-no-owner：同一处共享状态只记一条，其余命中行并进 alsoLines（2026-12-18 task-board 实录）', () => {
+  const files = [{
+    file: 'src/client/apply-guard.ts',
+    source: [
+      'declare global { var __dshTaskboardApplied: boolean | undefined }',
+      'export function claim(): boolean {',
+      '  if (globalThis.__dshTaskboardApplied === true) return false',
+      '  globalThis.__dshTaskboardApplied = true',
+      '  return true',
+      '}',
+      'export function release(): void {',
+      '  globalThis.__dshTaskboardApplied = undefined',
+      '}',
+      'export function other() { window.__anotherLeak = 2 }',
+    ].join('\n'),
+  }]
+  const hits = scan(files).findings.filter((f) => f.rule === 'shared-state-no-owner')
+  // 一处 globalThis 旁路（3 行命中）加一处 window 旁路：两条，不是四条
+  assert.strictEqual(hits.length, 2, `实得 ${JSON.stringify(hits.map((h) => [h.line, h.alsoLines]))}`)
+  assert.strictEqual(hits[0].line, 3)
+  assert.deepStrictEqual(hits[0].alsoLines, [4, 8])
+  assert.strictEqual(hits[1].line, 10)
+  assert.strictEqual(hits[1].alsoLines, undefined, '只有一处命中时不带 alsoLines')
+})
+
+test('规则 lifecycle-unpaired-resource：标了 separateProcess 的 spawn 垫片不受生命周期配对规则约束', () => {
+  const shim = {
+    file: 'dist/mcp-sanitize.mjs',
+    source: "import { spawn } from 'node:child_process'\nfor (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {})\n",
+    separateProcess: true,
+  }
+  assert.strictEqual(scan([shim]).findings.filter((f) => f.rule === 'lifecycle-unpaired-resource').length, 0, '子进程垫片里的信号处理不是热重载泄漏')
+  assert.strictEqual(scan([{ ...shim, separateProcess: false }]).findings.filter((f) => f.rule === 'lifecycle-unpaired-resource').length, 1, '不被 spawn 的同类文件照报（循环里那一处 process.on 调用）')
 })

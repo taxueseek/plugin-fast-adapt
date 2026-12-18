@@ -65,9 +65,10 @@ function checkSymbolOnHost(query, hostInfo, { persist = false } = {}) {
     kind: 'symbol', status: hit.status, filesScanned: hit.filesScanned, hitFiles: hit.hitFiles,
     evidence: hit.evidence, mode: hit.mode,
     ...(hit.unreadableDirs ? { unreadableDirs: hit.unreadableDirs } : {}),
+    ...(hit.unreadableFiles ? { unreadableFiles: hit.unreadableFiles } : {}),
     index: { version: ensured.index.version, source: ensured.source, builtAt: ensured.index.builtAt, symbolCount: hit.symbolCount, skippedFiles: hit.skippedFiles },
     checkedWhere: roots.join(', '),
-    caveat: `文本命中是弱证据；零命中只说明这 ${hit.filesScanned} 个文件里没有该标识符${hit.skippedFiles ? `，另有 ${hit.skippedFiles} 个超 2MB 文件不在索引里` : ''}${hit.unreadableDirs ? `，另有 ${hit.unreadableDirs} 个子目录读不到不在扫描范围内` : ''}`,
+    caveat: `文本命中是弱证据；零命中只说明这 ${hit.filesScanned} 个文件里没有该标识符${hit.skippedFiles ? `，另有 ${hit.skippedFiles} 个超 2MB 文件不在索引里` : ''}${hit.unreadableDirs ? `，另有 ${hit.unreadableDirs} 个子目录读不到不在扫描范围内` : ''}${hit.unreadableFiles ? `，另有 ${hit.unreadableFiles} 个文件读不到不在索引里` : ''}`,
   }
 }
 
@@ -147,7 +148,8 @@ function synthesize(query, ge, he, seam, ev, guide = { state: GUIDE_STATE.LOADED
     ? { verdict: 'text-present-guide-unavailable', text: `宿主源码有该词（弱证据）；${tail}` }
     : { verdict: 'text-present-no-guide-record', text: '宿主源码有该词（弱证据），指南未提及——未提及不代表 API 不存在' }
   if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT) {
-    const scopeNote = he.unreadableDirs ? `（已扫 ${he.filesScanned ?? 0} 个文件，另有 ${he.unreadableDirs} 个子目录读不到不在扫描范围内）` : `（${he.filesScanned ?? 0} 个文件全范围）`
+    const partial = [he.unreadableDirs ? `${he.unreadableDirs} 个子目录读不到` : '', he.unreadableFiles ? `${he.unreadableFiles} 个文件读不到` : ''].filter(Boolean)
+    const scopeNote = partial.length ? `（已扫 ${he.filesScanned ?? 0} 个文件，另有 ${partial.join('、')}不在扫描范围内）` : `（${he.filesScanned ?? 0} 个文件全范围）`
     return unavailable
       ? { verdict: 'no-record-guide-unavailable', text: `宿主索引零命中${scopeNote}；${tail}` }
       : { verdict: 'no-record', text: `宿主索引零命中${scopeNote}，指南也未提及——零命中只说明这些文件里没有该标识符，不是「API 不存在」的证据` }

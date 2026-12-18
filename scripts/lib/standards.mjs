@@ -66,6 +66,13 @@ export function isStandaloneCliFile(relFile, source, roles) {
   return !roles.entryFiles.has(norm) && (roles.binFiles.has(norm) || /^#!.*\bnode\b/.test(source || ''))
 }
 
+// 测试文件不随插件装载，不进常设规则判据。2026-12-18 实录：dsh-pet 随包发布
+// src/client/renderers/live2d/runtime.test.ts，测试里给 window.__dshPetLive2d 赋 mock 被判
+// 两条 HIGH「共享状态没有所有者」，standards 0 分、整个插件判高危。按路径判：测试目录、
+// *.test.* / *.spec.* 文件；分隔符两种写法都认（Windows 下 rel 是反斜杠）。
+const TEST_FILE_RE = /(?:^|\/)(?:__tests__|__mocks__|tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i
+export const isTestFile = (relFile) => TEST_FILE_RE.test(normRel(relFile))
+
 export function collectEntryExports(code, mask, lineOf) {
   const values = [], typeOnly = []
   let hasDefault = false, m
@@ -139,17 +146,27 @@ function findSharedStateWithoutOwner(lines) {
     const m = /^(?:export\s+)?(?:let|var)\s+([A-Za-z_$][\w$]*)\b/.exec(lines[i])
     if (m && exported.has(m[1])) mutables.push([m[1], i + 1, new RegExp(`(?:^|[^.\\w$])${m[1]}\\s*(?:=(?!=)|\\+=|-=|\\+\\+|--)` )])
   }
-  const sideChannel = /\b(?:globalThis|window)\s*\.\s*_[A-Za-z_$][\w$]*\s*=/
+  // 一个没有所有者的共享状态只算一条：同一标识符的读、写、再写各记一行会把一处违规数成三条 HIGH
+  // （2026-12-18 实录：dsh-client-ui-task-board 的 __dshTaskboardApplied 一处旁路记了 3 条，standards 扣到 55）。
+  // 首个命中行留给定位，其余命中行并进 lines。
+  const sideChannel = /\b(?:globalThis|window)\s*\.\s*(_[A-Za-z_$][\w$]*)\s*=/
+  const byState = new Map()
+  const record = (key, line, evidence, why) => {
+    const prev = byState.get(key)
+    if (prev) prev.lines.push(line)
+    else byState.set(key, { line, lines: [line], evidence, why })
+  }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (sideChannel.test(line)) hits.push({ line: i + 1, evidence: line.trim(), why: '这是原文列出的全局旁路写法，所有者被藏进全局命名空间。' })
+    const side = sideChannel.exec(line)
+    if (side) record(`global:${side[1]}`, i + 1, line.trim(), '这是原文列出的全局旁路写法，所有者被藏进全局命名空间。')
     if (/^[ \t]/.test(line)) {
       for (const [name, declLine, re] of mutables) {
-        if (re.test(line)) hits.push({ line: i + 1, evidence: line.trim(), why: `\`${name}\` 在第 ${declLine} 行声明为模块级可变，这里在函数体里写它——多个实例会共享同一份状态。改挂在服务或实例的字段上。` })
+        if (re.test(line)) record(`module:${name}`, i + 1, line.trim(), `\`${name}\` 在第 ${declLine} 行声明为模块级可变，这里在函数体里写它——多个实例会共享同一份状态。改挂在服务或实例的字段上。`)
       }
     }
   }
-  return hits
+  return [...byState.values()]
 }
 
 export function findUnpairedLifecycleResources(code, mask, lineOf) {
@@ -344,7 +361,7 @@ export function scanStandards(pluginDir, { files = null, entryFile = null, pkg =
     || ['lib/index.js', 'lib/index.mjs', 'src/index.ts', 'src/index.tsx', 'index.js'].find((c) => scanned.some((f) => f.file === c))
     || scanned.find((f) => /(?:^|\/)(?:lib|src|dist)?\/?index\.(?:js|mjs|cjs|ts|tsx)$/.test(f.file))?.file || null
 
-  const prepared = scanned.map((fe) => ({ ...fe, _lex: fe.lexical || prepareLexicalView(fe.source) }))
+  const prepared = scanned.filter((fe) => !isTestFile(fe.file)).map((fe) => ({ ...fe, _lex: fe.lexical || prepareLexicalView(fe.source) }))
   const pkgCallsLlm = prepared.some(({ _lex }) => hasLlmStreamCall(_lex.code, _lex.mask))
   const normAsst = pkgCallsLlm && prepared.some(({ _lex }) => hasRoleSourceNormalizer(_lex.code, _lex.mask, 'assistant', 'model'))
   const normTool = pkgCallsLlm && prepared.some(({ _lex }) => hasRoleSourceNormalizer(_lex.code, _lex.mask, 'tool', 'tool'))
@@ -356,7 +373,7 @@ export function scanStandards(pluginDir, { files = null, entryFile = null, pkg =
     const standaloneCli = Boolean(fe.standaloneCli) || isStandaloneCliFile(file, source, roles)
 
     for (let i = 0; i < lines.length; i++) if (/^(?:await\s|for\s+await\s|await\s+using\s)/.test(lines[i])) push('top-level-await', file, i + 1)
-    for (const h of findSharedStateWithoutOwner(lines)) push('shared-state-no-owner', file, h.line, { evidence: h.evidence, detail: `${ruleMeta('shared-state-no-owner').rules} ${h.why}` })
+    for (const h of findSharedStateWithoutOwner(lines)) push('shared-state-no-owner', file, h.line, { evidence: h.evidence, ...(h.lines.length > 1 ? { alsoLines: h.lines.slice(1) } : {}), detail: `${ruleMeta('shared-state-no-owner').rules} ${h.why}` })
 
     const isClient = /(?:^|\/)(?:client|web|ui)(?:\/|[-_.])|[-_.]client\.(?:m?js|cjs|tsx?)$/i.test(file)
     for (const m of code.matchAll(/\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]/g)) {
@@ -371,7 +388,9 @@ export function scanStandards(pluginDir, { files = null, entryFile = null, pkg =
       }
     }
 
-    if (!standaloneCli) {
+    // 独立进程脚本（shebang/bin 入口，或调用方标了 separateProcess 的 spawn 垫片）不装载进宿主：
+    // 进程退出即释放，不存在热重载泄漏，生命周期配对规则对它不成立。
+    if (!standaloneCli && !fe.separateProcess) {
       for (const h of findUnpairedLifecycleResources(code, mask, lineOf)) push('lifecycle-unpaired-resource', file, h.line, { evidence: h.evidence, detail: `${ruleMeta('lifecycle-unpaired-resource').rules} ${h.why}` })
     }
     for (const h of findUnscopedVendorImports(code, mask, lineOf)) push('vendor-rescope-unscoped', file, h.line, { evidence: h.evidence, detail: `${ruleMeta('vendor-rescope-unscoped').rules} 命中未 rescoped 的裸包名 \`${h.pkg}\`，建议迁移至 \`${h.target}\`。` })
