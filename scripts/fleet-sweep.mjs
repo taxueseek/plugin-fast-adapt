@@ -209,6 +209,18 @@ export function discoverHostLogOnlyPlugins(runs, rawList, { dshHome = null, prof
   return out
 }
 
+/** 审计器自身异常（代码 bug/宿主数据畸形）不是插件结论：不给 0 分、不计 CRITICAL/HIGH，
+ *  标成「未完成体检」的 MEDIUM 披露且不写持久缓存——否则一次工具异常会被缓存成插件罪状，
+ *  指纹不变就一直挂在看板上（2026-12-18 asarPackages.has 实录）。 */
+export function auditToolFailure(err) {
+  return {
+    overallScore: null,
+    scores: {},
+    findings: [{ severity: 'MEDIUM', title: `审计未完成：审计器自身异常（${String(err?.message || err).slice(0, 300)}），本条不是插件问题，需修工具后重跑` }],
+    auditError: true,
+  }
+}
+
 export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null, logFailuresByProfile = null, logFailuresByDirByProfile = null, prefetched = null } = {}) {
   const item = typeof rawItem === 'string' ? { name: path.basename(rawItem), dir: rawItem, profile: 'workspace', platform: 'core', state: LIFECYCLE_STATE.WORKSPACE, installed: false, sourceType: 'WORKSPACE' } : rawItem
   const dir = item.dir, bareName = String(item.name || '').replace(/^@deepseek-ai\//, ''), suffix = `-${bareName}`
@@ -234,18 +246,19 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   if (!audit) {
     if (dir) {
       try { audit = auditPlugin(dir, { hostInfo: platformHostInfo, targetVersion: effectiveTarget, capabilities: caps }) }
-      catch (err) { audit = { overallScore: 0, scores: {}, findings: [{ severity: 'CRITICAL', title: err.message }] } }
+      catch (err) { audit = auditToolFailure(err) }
     } else if (isHostBundled) audit = { overallScore: null, scores: {}, findings: [], peerPatch: [], compatPatch: [], hostBundled: true }
     else if (isUnloadResidual) {
       audit = { overallScore: null, scores: {}, findings: [{ severity: 'MEDIUM', title: item.sourceType === 'HOST-LOG' ? '目录未解析: 宿主日志点名但按约定路径找不到插件目录，无法体检' : '目录未解析: profile 已声明但按约定路径找不到插件目录（可能为卸载残留、条目 id 与包名不同名或装在约定外位置），无法体检' }], peerPatch: [], compatPatch: [], unloadResidual: true }
     } else audit = { overallScore: 100, scores: { performance: 100, resilience: 100, contextBudget: 100, lifecycle: 100 }, findings: [], peerPatch: [], compatPatch: [] }
-    if (dirKey) auditCache.set(dirKey, { build, audit })
-    if (pkgKey) auditCache.set(pkgKey, { build, audit })
+    if (dirKey && !audit.auditError) auditCache.set(dirKey, { build, audit })
+    if (pkgKey && !audit.auditError) auditCache.set(pkgKey, { build, audit })
   } else if (!cached && prefetched && dir) {
     // 并行预取结果同样回写缓存：原同步路径在算出 audit 后 set 落盘，预取只是把计算挪到线程，
     // 跳过回写会让磁盘缓存永远为空、每轮全量重算（实测冷缓存三连 miss 已抓到）。
-    if (dirKey) auditCache.set(dirKey, { build, audit })
-    if (pkgKey) auditCache.set(pkgKey, { build, audit })
+    // 审计器异常不回写：工具修复后同一指纹必须允许重算，不能把异常固化成缓存结论。
+    if (dirKey && !audit.auditError) auditCache.set(dirKey, { build, audit })
+    if (pkgKey && !audit.auditError) auditCache.set(pkgKey, { build, audit })
   }
 
   const countSevs = (arr) => ({ c: arr.filter((f) => f.severity === 'CRITICAL').length, h: arr.filter((f) => f.severity === 'HIGH').length, m: arr.filter((f) => f.severity === 'MEDIUM').length })
@@ -301,6 +314,7 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
     ...(cuaVerify ? { cuaVerifyPlan: cuaVerify } : {}),
     ...(cached?.cached ? { auditCached: true } : {}),
     ...(audit.unreadablePatch ? { unreadablePatch: audit.unreadablePatch } : {}),
+    ...(audit.auditError ? { auditError: true } : {}),
     ...(audit.unloadResidual ? { unloadResidual: true } : {}), ...(audit.hostBundled ? { hostBundled: true } : {}), ...(appliedPatches ? { appliedPatches } : {}),
   }
 }

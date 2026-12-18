@@ -8,7 +8,7 @@ import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { dirFingerprint } from '../lib/fingerprint.mjs'
-import { discoverPlugins, inspectPlugin, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins } from '../fleet-sweep.mjs'
+import { discoverPlugins, inspectPlugin, inspectPluginItem, auditToolFailure, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins } from '../fleet-sweep.mjs'
 import { LIFECYCLE_STATE, BUILD_STATUS } from '../lib/run-states.mjs'
 import { parseStartupLog } from '../log-doctor.mjs'
 
@@ -497,6 +497,33 @@ test('回归：fleet 工作线程收到数组形态 asarPackages 时回传正常
   })
   assert.strictEqual(msg.ok, true, `worker 不应把审计异常吞成结果：${msg.error || ''}`)
   assert.ok(!JSON.stringify(msg.audit || {}).includes('is not a function'), '审计结论里不应出现工具 TypeError')
+})
+
+test('fleet：审计器自身异常不伪装成插件 CRITICAL、不写持久缓存，看板标警告且明示未完成', () => {
+  const dir = tmpPluginDir('audit-tool-failure')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'audit-failure-demo', version: '1.0.0', main: 'index.js' }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+
+  const writes = []
+  const auditCache = { get: () => undefined, set: (key, val) => writes.push([key, val]), stats: {} }
+  const failure = auditToolFailure(new TypeError('boom: tool bug'))
+  const res = inspectPluginItem(
+    { name: 'audit-failure-demo', dir, profile: 'workspace', platform: 'core', state: 'WORKSPACE', installed: false },
+    {
+      hostInfo: { version: '0.3.0', location: tmpPluginDir('audit-failure-host') },
+      auditCache,
+      prefetched: { build: { ok: true, status: 'OK' }, audit: failure },
+    },
+  )
+
+  assert.strictEqual(res.auditError, true)
+  assert.strictEqual(res.score, null, '审计未完成不给 0 分伪装成最差插件')
+  assert.strictEqual(res.criticalCount, 0)
+  assert.strictEqual(res.highCount, 0)
+  assert.strictEqual(res.mediumCount, 1)
+  assert.strictEqual(res.healthStatus, 'warning')
+  assert.ok(res.issues.some((i) => i.includes('审计未完成') && i.includes('不是插件问题')))
+  assert.strictEqual(writes.length, 0, '异常审计结果不得写入持久缓存，避免工具修复后仍吃旧结论')
 })
 
 test('回归：guide-sync fetchNpmMetadata 默认路径不抛 ReferenceError；seams 同版 tag 与分支并存时分支优先', async () => {

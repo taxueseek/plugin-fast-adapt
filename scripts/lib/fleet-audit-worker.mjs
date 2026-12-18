@@ -10,11 +10,9 @@ parentPort.on('message', (msg) => {
   const { id, dir, hostInfo, targetVersion, capabilities } = msg || {}
   try {
     const build = dir ? checkBuild(dir) : { ok: true, status: BUILD_STATUS.NOT_APPLICABLE }
-    let audit = null
-    if (dir) {
-      try { audit = auditPlugin(dir, { hostInfo: hostInfo || null, targetVersion: targetVersion || null, capabilities: capabilities || null }) }
-      catch (err) { audit = { overallScore: 0, scores: {}, findings: [{ severity: 'CRITICAL', title: err.message }] } }
-    }
+    // auditPlugin 抛错不在线程内包装成插件 CRITICAL：外层统一回 ok:false，
+    // 主线程丢弃预取结果并同步重试/走 auditToolFailure 披露，避免工具异常被当成插件结论缓存。
+    const audit = dir ? auditPlugin(dir, { hostInfo: hostInfo || null, targetVersion: targetVersion || null, capabilities: capabilities || null }) : null
     const slim = audit && {
       overallScore: audit.overallScore, scores: audit.scores, findings: audit.findings,
       peerPatch: audit.peerPatch, compatPatch: audit.compatPatch,
