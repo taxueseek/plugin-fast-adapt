@@ -323,7 +323,8 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
   const mem = new Map(), stats = { hits: 0, misses: 0, invalidated: 0 }
   if (process.env.DSH_PFA_NO_CACHE === '1') return { get: (k) => mem.get(k), set: (k, v) => mem.set(k, v), flush() {}, stats: { ...stats, disabled: true } }
   // v3：纳入客户端首帧性能规则（immediately/重型 inject/RPC 阻塞/eager import），不复用旧 v2 缓存。
-  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v3.json')
+  // v4：审计器异常不再写成 CRITICAL 缓存、asar 集合形状修复改变审计结论，不复用 v3（含 2026-12-18 假 P0 毒条目）。
+  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v4.json')
   const envStamp = `${toolStamp().tool?.version || '0'}\0${hostVersion || ''}\0${desktopHostVersion || ''}`
   let disk = { envStamp, entries: {} }, dirty = false
   const parsed = readJsonSafe(cacheFile)

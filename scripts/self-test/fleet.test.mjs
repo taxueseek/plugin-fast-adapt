@@ -975,7 +975,7 @@ test('fleet 缓存：指纹截断（>4000 文件）时不读磁盘缓存，排�
   assert.strictEqual(first.plugins[0].auditCached ?? null, null, '首轮应为现算（无磁盘缓存可读）')
   // set 守卫单独钉住：首轮算完后磁盘缓存里不得有该插件的条目（截断条目不落盘）。
   // 若 set 守卫被摘掉，这里会多出一条 fp 以 :t 结尾的记录；文件都不存在（全程未落盘）同样通过。
-  const cachePathAfterFirst = path.join(cacheDir, 'fleet-audit-v3.json')
+  const cachePathAfterFirst = path.join(cacheDir, 'fleet-audit-v4.json')
   const diskEntriesAfterFirst = fs.existsSync(cachePathAfterFirst) ? (JSON.parse(fs.readFileSync(cachePathAfterFirst, 'utf8')).entries || {}) : {}
   const truncEntry = Object.entries(diskEntriesAfterFirst).find(([, v]) => String(v.fp || '').endsWith(':t'))
   assert.ok(!truncEntry, `截断条目不得落盘（set 守卫），实得 ${JSON.stringify(truncEntry)}`)
@@ -1014,7 +1014,7 @@ test('fleet 缓存：预置截断指纹旧条目时 get 守卫拒绝命中（与
   // （dirKey = `${dir}\0${effectiveTarget}\0npm`，见 inspectPluginItem），再跑第二轮。
   const first = runFleet()
   assert.ok(first.plugins[0].score < 100, '前提：现算必扣分（globalThis 旁路）')
-  const cacheFile = path.join(cacheDir, 'fleet-audit-v3.json')
+  const cacheFile = path.join(cacheDir, 'fleet-audit-v4.json')
   // 截断条目全程不落盘时缓存文件可能从未生成：以首轮报告的 envStamp 同源盘面起步（entries 空），
   // 随后按真实 key 形状补预置条目，第二轮子进程按同一 envStamp 读盘即命中判定。
   const seeded = first.cache ? null : null
