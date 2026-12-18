@@ -8,7 +8,7 @@ import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { dirFingerprint } from '../lib/fingerprint.mjs'
-import { discoverPlugins, inspectPlugin, inspectPluginItem, auditToolFailure, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins } from '../fleet-sweep.mjs'
+import { discoverPlugins, inspectPlugin, inspectPluginItem, auditToolFailure, samePackageContent, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins } from '../fleet-sweep.mjs'
 import { LIFECYCLE_STATE, BUILD_STATUS } from '../lib/run-states.mjs'
 import { parseStartupLog } from '../log-doctor.mjs'
 
@@ -524,6 +524,39 @@ test('fleet：审计器自身异常不伪装成插件 CRITICAL、不写持久缓
   assert.strictEqual(res.healthStatus, 'warning')
   assert.ok(res.issues.some((i) => i.includes('审计未完成') && i.includes('不是插件问题')))
   assert.strictEqual(writes.length, 0, '异常审计结果不得写入持久缓存，避免工具修复后仍吃旧结论')
+})
+
+test('回归：pkg 跨目录缓存只在内容同源时复用，同版本不同构建不串结论（2026-12-18 connector-hub 实录）', () => {
+  const make = (label, body) => {
+    const dir = tmpPluginDir(label)
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'same-ver-demo', version: '1.0.0', type: 'module', main: 'index.js' }))
+    fs.writeFileSync(path.join(dir, 'index.js'), body)
+    return dir
+  }
+  const dirA = make('pkg-content-a', 'export default {}\n')
+  const dirC = make('pkg-content-c', 'export default {}\n')
+  const dirB = make('pkg-content-b', 'await Promise.resolve()\nexport default {}\n')
+
+  assert.equal(samePackageContent(dirA, dirC), true, '字节相同的不同副本应判同源')
+  assert.equal(samePackageContent(dirA, dirB), false, '同版本但内容不同的构建不能判同源')
+  assert.equal(samePackageContent(dirA, path.join(dirA, 'missing')), false, '一侧读不到时保守拒绝')
+  assert.equal(samePackageContent('', dirA), false)
+  assert.equal(samePackageContent(dirA, dirA), true, '同一目录直接同源')
+
+  const cache = new Map()
+  const opts = { targetVersion: '0.3.0-rc.4', hostInfo: { version: '0.3.0-rc.4' }, auditCache: cache }
+  const item = (dir) => ({ name: 'same-ver-demo', dir, profile: 'web', platform: 'web', state: 'ENABLED', installed: true })
+
+  const a = inspectPluginItem(item(dirA), opts)
+  const c = inspectPluginItem(item(dirC), opts)
+  const pkgKey = [...cache.keys()].find((k) => String(k).startsWith('pkg:'))
+  assert.ok(pkgKey, 'installed 且版本稳定的插件应写 pkg 缓存')
+  assert.equal(cache.get(pkgKey).sourceDir, dirA, '内容相同的副本复用 pkg 结论时不应覆盖源目录')
+  assert.equal(c.score, a.score)
+
+  const b = inspectPluginItem(item(dirB), opts)
+  assert.ok(b.mediumCount > a.mediumCount, `不同构建必须独立审计并体现自身问题（A=${a.mediumCount} B=${b.mediumCount}）`)
+  assert.equal(cache.get(pkgKey).sourceDir, dirB, '内容不同的目录审计后应以自身更新 pkg 源，避免后续继续借旧结论')
 })
 
 test('回归：.d.ts 声明文件里的值形态导入按编译期引用处理，不报运行时 HIGH（2026-12-18 实录）', () => {

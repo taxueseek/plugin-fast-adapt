@@ -18,7 +18,7 @@ import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { hasHostPackage } from './lib/host-scope.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
 import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
-import { dirFingerprint, isTruncatedFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
+import { dirFingerprint, isTruncatedFingerprint, packageContentFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
 
@@ -221,6 +221,32 @@ export function auditToolFailure(err) {
   }
 }
 
+// 包级（pkg:name@version）缓存跨目录复用的内容同源判据。
+// name@version 只对不可变的注册表发布包是身份保证；本地 link/file 安装、同版本反复构建拷贝
+// （2026-12-18 实录：三个 profile 的 dsh-connector-hub 同为 0.1.0，diag2 是不同构建）会让同名同版本
+// 目录内容不同，直接复用结论会把一个目录的问题漏到另一个目录。物理同源（符号链接/同一真实目录）
+// 或跨目录内容指纹一致才允许复用；指纹缺失、截断、读失败一律按不同源处理，宁可重算也不借结论。
+export function samePackageContent(sourceDir, candidateDir) {
+  if (!sourceDir || !candidateDir) return false
+  if (realpathOf(sourceDir) === realpathOf(candidateDir)) return true
+  const a = packageContentFingerprint(sourceDir), b = packageContentFingerprint(candidateDir)
+  if (!a || !b) return false
+  return a === b
+}
+
+// dirKey 是目录级指纹缓存，命中即可用；pkgKey 是单进程内的同名包去重，必须额外校验内容同源。
+// 主线程巡检与 worker 预取规划共用这一个判定，避免两处缓存命中口径漂移。
+function cachedAuditFor(auditCache, { dir, dirKey, pkgKey }) {
+  if (!auditCache) return null
+  const byDir = dirKey ? auditCache.get(dirKey) : null
+  if (byDir) return byDir
+  if (pkgKey) {
+    const byPkg = auditCache.get(pkgKey)
+    if (byPkg && samePackageContent(byPkg.sourceDir, dir)) return byPkg
+  }
+  return null
+}
+
 export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null, logFailuresByProfile = null, logFailuresByDirByProfile = null, prefetched = null } = {}) {
   const item = typeof rawItem === 'string' ? { name: path.basename(rawItem), dir: rawItem, profile: 'workspace', platform: 'core', state: LIFECYCLE_STATE.WORKSPACE, installed: false, sourceType: 'WORKSPACE' } : rawItem
   const dir = item.dir, bareName = String(item.name || '').replace(/^@deepseek-ai\//, ''), suffix = `-${bareName}`
@@ -236,7 +262,7 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   const useAsar = item.platform === 'app' && Boolean(asarPackages)
   const dirKey = dir && !applyCompat && auditCache ? `${dir}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
   const pkgKey = dir && item.installed && !applyCompat && auditCache && pkg.name && pkg.version && pkg.version !== '0.0.0' ? `pkg:${pkg.name}@${pkg.version}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
-  const cached = (dirKey && auditCache.get(dirKey)) || (pkgKey && auditCache.get(pkgKey)) || null
+  const cached = cachedAuditFor(auditCache, { dir, dirKey, pkgKey })
 
   const build = cached ? cached.build : prefetched?.build || (dir ? checkBuild(dir) : { ok: true, status: BUILD_STATUS.NOT_APPLICABLE })
   let platformHostInfo = platformTarget && hostInfo ? { ...hostInfo, version: platformTarget } : hostInfo
@@ -252,13 +278,13 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
       audit = { overallScore: null, scores: {}, findings: [{ severity: 'MEDIUM', title: item.sourceType === 'HOST-LOG' ? '目录未解析: 宿主日志点名但按约定路径找不到插件目录，无法体检' : '目录未解析: profile 已声明但按约定路径找不到插件目录（可能为卸载残留、条目 id 与包名不同名或装在约定外位置），无法体检' }], peerPatch: [], compatPatch: [], unloadResidual: true }
     } else audit = { overallScore: 100, scores: { performance: 100, resilience: 100, contextBudget: 100, lifecycle: 100 }, findings: [], peerPatch: [], compatPatch: [] }
     if (dirKey && !audit.auditError) auditCache.set(dirKey, { build, audit })
-    if (pkgKey && !audit.auditError) auditCache.set(pkgKey, { build, audit })
+    if (pkgKey && !audit.auditError) auditCache.set(pkgKey, { sourceDir: dir, build, audit })
   } else if (!cached && prefetched && dir) {
     // 并行预取结果同样回写缓存：原同步路径在算出 audit 后 set 落盘，预取只是把计算挪到线程，
     // 跳过回写会让磁盘缓存永远为空、每轮全量重算（实测冷缓存三连 miss 已抓到）。
     // 审计器异常不回写：工具修复后同一指纹必须允许重算，不能把异常固化成缓存结论。
     if (dirKey && !audit.auditError) auditCache.set(dirKey, { build, audit })
-    if (pkgKey && !audit.auditError) auditCache.set(pkgKey, { build, audit })
+    if (pkgKey && !audit.auditError) auditCache.set(pkgKey, { sourceDir: dir, build, audit })
   }
 
   const countSevs = (arr) => ({ c: arr.filter((f) => f.severity === 'CRITICAL').length, h: arr.filter((f) => f.severity === 'HIGH').length, m: arr.filter((f) => f.severity === 'MEDIUM').length })
@@ -461,7 +487,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
       const useAsar = item.platform === 'app' && Boolean(asarPackages)
       const dirKey = `${dir}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}`
       const pkgKey = item.installed && pkg.name && pkg.version && pkg.version !== '0.0.0' ? `pkg:${pkg.name}@${pkg.version}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
-      if (auditCache.get(dirKey) || (pkgKey && auditCache.get(pkgKey))) continue
+      if (cachedAuditFor(auditCache, { dir, dirKey, pkgKey })) continue
       if (plan.has(dirKey)) continue
       let platformHostInfo = platformTarget && hostInfo ? { ...hostInfo, version: platformTarget } : hostInfo
       if (useAsar && platformHostInfo) platformHostInfo = { ...platformHostInfo, asarPackages: [...asarPackages] }
