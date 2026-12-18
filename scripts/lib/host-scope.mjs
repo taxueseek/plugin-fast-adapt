@@ -68,4 +68,13 @@ export function packageOnHost(pkgName, hostInfo) {
   return { status: HOST_PRESENCE.ABSENT, checkedWhere: path.join(scopes[0], bare) }
 }
 
+/** asar/scope 包集合的成员判断。归属层产出是 Set，但跨 worker 消息或外部 JSON 入参可能退化成数组，
+ *  只认 Set.has 会让审计直接抛 TypeError（2026-12-18 fleet 37 条假 CRITICAL 实录）。 */
+export function hasHostPackage(collection, pkgName) {
+  if (!collection) return false
+  if (typeof collection.has === 'function') return collection.has(pkgName)
+  if (typeof collection.includes === 'function') return collection.includes(pkgName)
+  return false
+}
+
 export const symbolSearchRoots = (hostInfo) => (hostInfo?.location ? [hostInfo.location, ...hostScopes(hostInfo)] : [])

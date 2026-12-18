@@ -459,6 +459,46 @@ test('回归：APP asarPackages 缺失包必须真报 broken（消灭 exists/sta
   assert.ok(inspected.highCount >= 1, '缺失套件包应产生 HIGH 阻断')
 })
 
+test('回归：asarPackages 跨边界退化成数组时审计不抛 TypeError（Set/数组结论一致）', () => {
+  const makePlugin = () => {
+    const dir = tmpPluginDir('asar-array-shape')
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'asar-array-demo', version: '1.0.0', main: 'index.js', dsh: {} }))
+    fs.writeFileSync(path.join(dir, 'index.js'), "import { x } from '@deepseek-ai/dsh-not-in-asar'\nexport function apply() { return x }\n")
+    return dir
+  }
+  const hostLocation = tmpPluginDir('empty-host-asar-array')
+  const run = (asarPackages) => inspectPlugin(
+    { name: 'asar-array-demo', dir: makePlugin(), platform: 'app', state: 'ENABLED', installed: true },
+    { hostInfo: { location: hostLocation, version: '0.2.2-rc.5' }, asarPackages },
+  )
+  const asSet = run(new Set(['@deepseek-ai/dsh-base']))
+  const asArray = run(['@deepseek-ai/dsh-base'])
+  for (const [label, res] of [['Set', asSet], ['Array', asArray]]) {
+    assert.ok(!res.issues.some((i) => String(i).includes('is not a function')), `${label} 形状不应抛成员判断异常：${JSON.stringify(res.issues)}`)
+    assert.strictEqual(res.healthStatus, 'broken', `${label} 形状下真实缺失包仍应判 broken`)
+    assert.ok(res.highCount >= 1, `${label} 形状下缺失包应产生 HIGH`)
+  }
+  assert.strictEqual(asArray.highCount, asSet.highCount, '两种集合形状的 HIGH 数量必须一致')
+})
+
+test('回归：fleet 工作线程收到数组形态 asarPackages 时回传正常审计而非线程内 CRITICAL', async () => {
+  const { Worker } = await import('node:worker_threads')
+  const dir = tmpPluginDir('asar-worker-array')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'asar-worker-demo', version: '1.0.0', main: 'index.js', dsh: {} }))
+  fs.writeFileSync(path.join(dir, 'index.js'), "import { x } from '@deepseek-ai/dsh-not-in-asar'\nexport function apply() { return x }\n")
+  const hostLocation = tmpPluginDir('empty-host-asar-worker')
+  const workerFile = path.join(SCRIPTS, 'lib', 'fleet-audit-worker.mjs')
+  const msg = await new Promise((resolve, reject) => {
+    const worker = new Worker(workerFile)
+    const timer = setTimeout(() => { worker.terminate(); reject(new Error('worker 超时')) }, 20000)
+    worker.once('message', (m) => { clearTimeout(timer); worker.terminate(); resolve(m) })
+    worker.once('error', (e) => { clearTimeout(timer); reject(e) })
+    worker.postMessage({ id: 1, dir, hostInfo: { location: hostLocation, version: '0.2.2-rc.5', asarPackages: [] }, targetVersion: '0.2.2-rc.5', capabilities: null })
+  })
+  assert.strictEqual(msg.ok, true, `worker 不应把审计异常吞成结果：${msg.error || ''}`)
+  assert.ok(!JSON.stringify(msg.audit || {}).includes('is not a function'), '审计结论里不应出现工具 TypeError')
+})
+
 test('回归：guide-sync fetchNpmMetadata 默认路径不抛 ReferenceError；seams 同版 tag 与分支并存时分支优先', async () => {
   const { fetchNpmMetadata } = await import('../guide-sync.mjs')
   const { resolveGuideRoot } = await import('../seams.mjs')

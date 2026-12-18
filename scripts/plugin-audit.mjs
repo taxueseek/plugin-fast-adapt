@@ -6,7 +6,7 @@ import { printJson, satisfiesRange, packageBase, parseVersion, isDshHostPackage,
 import { scanPluginFromGuideRoot } from './code-scan.mjs'
 import { createPluginSnapshot } from './lib/plugin-snapshot.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
-import { packageOnHost, resolvePackageSubpathOnHost } from './lib/host-scope.mjs'
+import { packageOnHost, resolvePackageSubpathOnHost, hasHostPackage } from './lib/host-scope.mjs'
 import { probeHostCapabilities } from './lib/host-capabilities.mjs'
 import { scanStandards, standardsScore, STANDARDS_RULES, collectPackageScriptRoles, isStandaloneCliFile } from './lib/standards.mjs'
 import { readPackageJsonStrict } from './lib/package-json.mjs'
@@ -256,7 +256,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
       })) {
         const base = packageBase(rawPkg)
         const check = hostInfoResolved.asarPackages
-          ? { status: hostInfoResolved.asarPackages.has(base) ? HOST_PRESENCE.PRESENT : HOST_PRESENCE.ABSENT, checkedWhere: `app.asar/dsh/node_modules/${base}` }
+          ? { status: hasHostPackage(hostInfoResolved.asarPackages, base) ? HOST_PRESENCE.PRESENT : HOST_PRESENCE.ABSENT, checkedWhere: `app.asar/dsh/node_modules/${base}` }
           : packageOnHost(base, hostInfoResolved)
         if (check.status === HOST_PRESENCE.ABSENT) {
           add('resilience', 'HIGH', rel, `引用了本地宿主不存在的套件包 (${base})`, `该包在当前本地宿主 (${hostInfoResolved.version || '未知版本'}) 中物理不存在（检查位置: ${check.checkedWhere}）。`)

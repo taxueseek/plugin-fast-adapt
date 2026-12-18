@@ -15,6 +15,7 @@ import { usageError } from './lib/usage.mjs'
 import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
 import { cacheRoot } from './lib/cache-root.mjs'
 import { listAsarDshPackages } from './lib/desktop-app.mjs'
+import { hasHostPackage } from './lib/host-scope.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
 import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
 import { dirFingerprint, isTruncatedFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
@@ -211,7 +212,7 @@ export function discoverHostLogOnlyPlugins(runs, rawList, { dshHome = null, prof
 export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null, logFailuresByProfile = null, logFailuresByDirByProfile = null, prefetched = null } = {}) {
   const item = typeof rawItem === 'string' ? { name: path.basename(rawItem), dir: rawItem, profile: 'workspace', platform: 'core', state: LIFECYCLE_STATE.WORKSPACE, installed: false, sourceType: 'WORKSPACE' } : rawItem
   const dir = item.dir, bareName = String(item.name || '').replace(/^@deepseek-ai\//, ''), suffix = `-${bareName}`
-  const matchHostPkg = (set, exact) => Boolean(set && (set.has(exact) || (bareName.includes('-') && [...set].some((p) => p.endsWith(suffix)))))
+  const matchHostPkg = (set, exact) => Boolean(set && (hasHostPackage(set, exact) || (bareName.includes('-') && [...set].some((p) => p.endsWith(suffix)))))
   const hostScopePkgs = hostScopePackages ?? (item.installed && !dir && hostInfo?.location ? (() => { try { return new Set(fs.readdirSync(path.join(hostInfo.location, 'node_modules', '@deepseek-ai'))) } catch { return null } })() : null)
   const isHostBundled = Boolean(item.installed && !dir && (String(item.name || '').startsWith('@deepseek-ai/') || matchHostPkg(asarPackages, `@deepseek-ai/dsh-${bareName}`) || matchHostPkg(hostScopePkgs, `dsh-${bareName}`)))
   const isUnloadResidual = Boolean(item.installed && !dir && !isHostBundled)
