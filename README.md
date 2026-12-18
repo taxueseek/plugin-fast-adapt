@@ -4,11 +4,11 @@
 
 **Keep your DeepSeek Harness plugins working across every host upgrade.**
 
-When DSH updates, plugins often break silently due to SDK shifts, leftover cache files, or outdated configs. `plugin-fast-adapt` checks your environment, scans your plugin code directly against official upgrade guides, verifies fixes with millisecond in-memory tests, and scaffolds new plugins from scratch — with **zero external dependencies** and **388 built-in checks**.
+When DSH updates, plugins often break silently due to SDK shifts, leftover cache files, or outdated configs. `plugin-fast-adapt` checks your environment, scans your plugin code directly against official upgrade guides, verifies fixes with millisecond in-memory tests, and scaffolds new plugins from scratch — with **zero external dependencies** and **391 built-in checks**.
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#dependencies) [![Self-test](https://img.shields.io/badge/self--test-388%20passing-brightgreen.svg)](#dependencies)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](#dependencies) [![Self-test](https://img.shields.io/badge/self--test-391%20passing-brightgreen.svg)](#dependencies)
 
-English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) · Latest field-verified: **DSH `0.3.0-rc.2`** (latest/next channel; 25 official guide versions through `0.3.0-rc.2`) · [Safety posture](#safety-posture)
+English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) · Latest field-verified: **DSH `0.3.0-rc.3`** (latest/next channel; 26 version guides through `0.3.0-rc.3`) · [Safety posture](#safety-posture)
 
 </div>
 
@@ -54,8 +54,8 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 ## What it looks like
 
 ```text
-Plugin my-plugin@1.2.0 × Host 0.3.0-rc.2 (window 0.2.1-rc.1 → 0.3.0-rc.2)
-  scan       0 breaking hits (25 official guides + Release Notes virtual guides)
+Plugin my-plugin@1.2.0 × Host 0.3.0-rc.3 (window 0.2.1-rc.1 → 0.3.0-rc.3)
+  scan       0 breaking hits (26 version guides through 0.3.0-rc.3)
   audit      100/100 (perf 100 / resilience 100 / budget 100 / lifecycle 100)
   smoke      PASS in 4ms (in-memory Cordis mock, 0 undeclared-inject violations)
   typecheck  PASS
@@ -74,7 +74,7 @@ Plugin my-plugin@1.2.0 × Host 0.3.0-rc.2 (window 0.2.1-rc.1 → 0.3.0-rc.2)
 | Silent post-upgrade failures | Manual log & overlay hunting | `doctor` proves `ghostHost` (running old process), `falseGreen` (broken `tsconfig` paths), and stale overlays (`env-heal` moves to `.trash/`) |
 | Multi-plugin / Web + APP governance | Inspect plugins one by one | `fleet` sweeps Web, Desktop (`app.asar`), active processes & workspace in one lifecycle matrix, with `--apply-compat` & `--pr-ready` |
 | Authoring a new plugin | Copy boilerplate & guess naming rules | `new` scaffolds 5 runnable forms (`tool` / `hook` / `service` / `config` / `llm-adapter`) with real base-class load checks & `write-gate` |
-| Portability & trust | Heavy toolchain, hidden writes | **0 external dependencies** (Node 20.11+ built-ins + `git`/`npm`), macOS / Linux / Windows / Termux / containers, **388 offline assertions** |
+| Portability & trust | Heavy toolchain, hidden writes | **0 external dependencies** (Node 20.11+ built-ins + `git`/`npm`), macOS / Linux / Windows / Termux / containers, **391 offline assertions** |
 
 ## Four lanes
 
@@ -136,7 +136,7 @@ node scripts/fleet-sweep.mjs --workspace       # workspace source plugins only
 node scripts/fleet-sweep.mjs --web             # Web profile plugins only
 node scripts/fleet-sweep.mjs --app             # Desktop (APP) profile plugins only
 node scripts/fleet-sweep.mjs --disabled        # disabled/inactive plugins and reasons
-node scripts/fleet-sweep.mjs --target 0.3.0-rc.2 --apply-compat # batch adapt zero-hit plugins
+node scripts/fleet-sweep.mjs --target 0.3.0-rc.3 --apply-compat # batch adapt zero-hit plugins
 node scripts/fleet-sweep.mjs --pr-ready [--offline]  # shortlist plugins safe to PR upstream (stale/dirty ones are blocked)
 ```
 
@@ -242,7 +242,7 @@ No TypeScript, no AST library, no HTTP client. Runs on Node 20.11+ (`import.meta
 Self-test:
 
 ```sh
-npm test   # node scripts/self-test.mjs, 388 assertions
+npm test   # node scripts/self-test.mjs, 391 assertions
 ```
 
 Contributors should enable the pre-commit gate (one time): `git config core.hooksPath .githooks` — every commit runs the self-test, so a forgotten downstream sync is caught at commit time. After adding or removing test cases run `npm run docs:sync`, which writes the assertion count back into SKILL.md and the three READMEs (the only place that number is written).

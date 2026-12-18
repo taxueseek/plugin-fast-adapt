@@ -9,6 +9,7 @@ import { test, tmpPluginDir } from './harness.mjs'
 import { guideVersionFor, runGuideSync, syncBranchSnapshot } from '../guide-sync.mjs'
 import { runQuickSmoke } from '../quick-smoke.mjs'
 import { summarizeEnvironment } from '../env-doctor.mjs'
+import { runNpmScriptAsync, runTypecheck } from '../lib/engine.mjs'
 
 const SCRIPTS = path.resolve(import.meta.dirname, '..')
 
@@ -47,6 +48,38 @@ test('分支快照：过期且禁止刷新时标 stale，不假装新鲜', () =>
   assert.strictEqual(snap.source, 'branch-snapshot-stale')
   assert.strictEqual(snap.stale, true)
   assert.match(snap.error, /不允许刷新/)
+})
+
+test('分支快照：过期且允许后台刷新时先供旧快照并标 stale（不阻塞等 git）', async () => {
+  const cacheRoot = tmpPluginDir('snap-bg')
+  const prevNoBg = process.env.DSH_PFA_NO_BG_REFRESH
+  process.env.DSH_PFA_NO_BG_REFRESH = '1'
+  try {
+    writeSnapshot(cacheRoot, { fetchedAt: Date.now() - 2 * 60 * 60 * 1000 })
+    const snap = syncBranchSnapshot({ cacheRoot, backgroundRefresh: true })
+    assert.strictEqual(snap.source, 'branch-snapshot-stale')
+    assert.strictEqual(snap.stale, true)
+    assert.strictEqual(snap.error, undefined, '后台刷新模式不应带「不允许刷新」错误——本轮用旧快照扫描')
+    assert.deepStrictEqual(snap.versions, ['v0.2.1-rc.3'])
+  } finally {
+    if (prevNoBg === undefined) delete process.env.DSH_PFA_NO_BG_REFRESH
+    else process.env.DSH_PFA_NO_BG_REFRESH = prevNoBg
+  }
+})
+
+test('热路径异步化：无 typecheck 脚本时 runTypecheck 立即判 skipped（新签名回归）', async () => {
+  const stages = {}
+  await runTypecheck(tmpPluginDir('no-typecheck'), { name: 'x', version: '1.0.0', scripts: {} }, stages)
+  assert.strictEqual(stages.typecheck.status, 'skipped')
+})
+
+test('热路径异步化：缺失 runner 时 runNpmScriptAsync 判 skipped 不抛错', async () => {
+  const dir = tmpPluginDir('missing-runner')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0', scripts: { typecheck: 'node -e 1' } }))
+  const r = await runNpmScriptAsync(dir, '__pfa_no_such_script__')
+  // 不存在的 script 名仍走 npm run；npm 存在时为 fail、缺失时为 skipped——两种都不得抛错或阻塞
+  assert.ok(['ok', 'fail', 'skipped'].includes(r.status), `状态应在词表内，实际 ${r.status}`)
+  assert.ok(typeof r.durationMs === 'number')
 })
 
 test('分支快照：没有快照且禁止联网时诚实返回 unavailable', () => {

@@ -4,11 +4,11 @@
 
 **宿主一升级，插件就报错？30 秒帮你查清原因并修好。**
 
-`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 388 项自检，支持命令行与 AI Agent Skill 两种用法。
+`plugin-fast-adapt` 直接对照 DeepSeek Harness 官方升级指南，自动扫描插件里的不兼容写法、清理本机残留进程与旧缓存、用毫秒级内存测试验证修复效果；同时支持一键生成标准插件模板。**零第三方依赖**，内置 391 项自检，支持命令行与 AI Agent Skill 两种用法。
 
-[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-388项断言-brightgreen.svg)](#依赖与自检)
+[![CI](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml/badge.svg)](https://github.com/taxueseek/plugin-fast-adapt/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/plugin-fast-adapt.svg)](https://www.npmjs.com/package/plugin-fast-adapt) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![外部依赖](https://img.shields.io/badge/外部依赖-0-blue.svg)](#依赖与自检) [![自检](https://img.shields.io/badge/自检-391项断言-brightgreen.svg)](#依赖与自检)
 
-[English](README.md) | 简体中文 | [日本語](README.ja.md) · 最新实机验证：**DSH `0.3.0-rc.2`**（latest/next 通道；官方指南覆盖至 `0.3.0-rc.2`，共 25 个版本）· [安全姿态](#安全姿态)
+[English](README.md) | 简体中文 | [日本語](README.ja.md) · 最新实机验证：**DSH `0.3.0-rc.3`**（latest/next 通道；指南与 Release Notes 覆盖至 `0.3.0-rc.3`，共 26 个版本）· [安全姿态](#安全姿态)
 
 </div>
 
@@ -54,8 +54,8 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 ## 运行效果速览
 
 ```text
-插件 my-plugin@1.2.0 × 宿主 0.3.0-rc.2（窗口 0.2.1-rc.1 → 0.3.0-rc.2）
-  扫描      0 处破坏性命中（25 版官方指南 + Release Notes 虚拟指南）
+插件 my-plugin@1.2.0 × 宿主 0.3.0-rc.3（窗口 0.2.1-rc.1 → 0.3.0-rc.3）
+  扫描      0 处破坏性命中（26 版指南覆盖至 0.3.0-rc.3）
   体检      100/100（性能 100 / 弹性 100 / 预算 100 / 生命周期 100）
   冒烟      4ms 通过（内存级 Cordis Mock，未声明 inject 零违规）
   类型检查   PASS
@@ -74,7 +74,7 @@ git clone https://github.com/taxueseek/plugin-fast-adapt.git
 | 升级后隐性故障 | 肉眼翻日志、手删残留包 | `doctor` 自动取证 `ghostHost`（旧进程）与 `falseGreen`（tsconfig 假绿），`env-heal` 安全移入 `.trash/` |
 | 多插件 / 桌面端治理 | 逐个目录手工排查 | `fleet` 一键扫描 Web / Desktop（`app.asar`）/ 活跃进程与工作区，支持 `--apply-compat` 与 `--pr-ready` |
 | 从零写新插件 | 抄模板、猜命名与挂载规则 | `new` 一条命令生成五形态可运行插件，真基类装载校验 + `write-gate` 出「出生证」 |
-| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**388 项自检**离线全绿 |
+| 环境兼容与可信度 | 依赖重、黑盒改代码 | **0 外部依赖**（Node 20.11+ 内置模块 + `git`/`npm`），跨 macOS / Linux / Windows / Termux，**391 项自检**离线全绿 |
 
 ## 四条车道
 
@@ -137,7 +137,7 @@ node scripts/fleet-sweep.mjs --workspace       # 仅扫描当前工作区源码�
 node scripts/fleet-sweep.mjs --web             # 仅查看 Web 平台插件
 node scripts/fleet-sweep.mjs --app             # 仅查看 Desktop (APP) 桌面端插件
 node scripts/fleet-sweep.mjs --disabled        # 仅查看被标记 disabled 或未激活的插件清单与原因
-node scripts/fleet-sweep.mjs --target 0.3.0-rc.2 --apply-compat # 批量修补 0 破坏命中的 package.json
+node scripts/fleet-sweep.mjs --target 0.3.0-rc.3 --apply-compat # 批量修补 0 破坏命中的 package.json
 node scripts/fleet-sweep.mjs --pr-ready [--offline]  # 筛出可向原仓安全提 PR 的插件（落后/脏工作区会被拦）
 ```
 
@@ -237,7 +237,7 @@ node scripts/write-gate.mjs <插件目录>   # 出生证：硬门禁自动判，
 自检：
 
 ```sh
-npm test   # node scripts/self-test.mjs，388 项断言
+npm test   # node scripts/self-test.mjs，391 项断言
 ```
 
 开发者建议启用提交前门禁（一次性）：`git config core.hooksPath .githooks`——commit 时自动跑自检，改完真源忘了 sync-skill 在这一刻被拦。加减测试用例后跑 `npm run docs:sync`，把断言数写回 SKILL.md 与三份 README（这个数字只由它写）。

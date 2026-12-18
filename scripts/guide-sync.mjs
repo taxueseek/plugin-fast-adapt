@@ -3,7 +3,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { gitChildEnv, removeDirSafely } from './lib/proc-env.mjs'
 import { printJson, compareVersions } from './lib/scanner.mjs'
 import { listGuideVersions } from './lib/guide-parser.mjs'
@@ -90,15 +91,73 @@ export function readSnapshotMeta(dir) {
   try { const m = JSON.parse(fs.readFileSync(path.join(dir, SNAPSHOT_META), 'utf8')); return typeof m?.fetchedAt === 'number' ? m : null } catch { return null }
 }
 const gitSync = (args, opts = {}) => execFileSync('git', args, { env: gitChildEnv().env, encoding: 'utf8', stdio: 'pipe', timeout: 120000, ...opts })
+// 异步 git：供后台刷新与等待路径使用，避免 execFileSync 阻塞事件循环饿死其他并行任务。
+export function gitAsync(args, { timeout = 120000, cwd = undefined } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, { env: gitChildEnv().env, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = '', err = ''
+    const timer = setTimeout(() => { try { child.kill('SIGKILL') } catch {} reject(new Error(`git ${args[0]} 超时 (${timeout}ms)`)) }, timeout)
+    child.stdout.on('data', (c) => { out += c })
+    child.stderr.on('data', (c) => { err += c })
+    child.on('error', (e) => { clearTimeout(timer); reject(e) })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) resolve(out.trim())
+      else reject(new Error((err || `git ${args[0]} 退出码 ${code}`).trim()))
+    })
+  })
+}
+// 后台刷新进行中的快照目录集合：同一进程内同目录只起一个刷新子进程，防重复拉起。
+const snapshotRefreshInFlight = new Set()
+export function isSnapshotRefreshInFlight(dir) { return snapshotRefreshInFlight.has(dir) }
+/**
+ * 后台刷新分支快照：拉起独立 node 子进程（detached），本进程返回后它继续 fetch + reset 并写新 meta。
+ * 不能用本进程 spawn 的 gitAsync 链：短命 CLI 进程退出会带走未完成的 Promise 链（实测 216ms 主进程
+ * 退出后 40s 后台仍未落盘——父进程死、管道断，fetch 被 SIGPIPE 杀掉），stale-while-revalidate 靠
+ * detached 子进程才成立。子进程入口即本文件 `--refresh-snapshot <dir> <branch>` 自调用分支。
+ * 失败静默（下轮重试），绝不把网络抖动变成扫描失败；DSH_PFA_NO_BG_REFRESH=1 关停（如自检隔离）。
+ */
+export function scheduleSnapshotRefresh(dir, { branch = GUIDES_BRANCH } = {}) {
+  if (process.env.DSH_PFA_NO_BG_REFRESH === '1' || snapshotRefreshInFlight.has(dir)) return false
+  snapshotRefreshInFlight.add(dir)
+  const done = () => snapshotRefreshInFlight.delete(dir)
+  try {
+    const selfFile = fileURLToPath(import.meta.url)
+    const child = spawn(process.execPath, [selfFile, '--refresh-snapshot', dir, branch || ''], {
+      detached: true, stdio: 'ignore', env: { ...process.env, DSH_PFA_NO_BG_REFRESH: '1' },
+    })
+    child.on('error', done)
+    child.on('exit', done)
+    child.unref()
+  } catch { done(); return false }
+  return true
+}
+
+// detached 刷新子进程本体：fetch + reset 成功后才写新 meta；任一步失败静默退出（下轮重试）。
+// 直接由 scheduleSnapshotRefresh 以 --refresh-snapshot 拉起，不进入 CLI 参数解析。
+export async function refreshSnapshotInBackground(dir, branch) {
+  try {
+    await gitAsync(['-C', dir, 'fetch', '--depth', '1', 'origin', ...(branch ? [branch] : [])], { timeout: 60000 })
+    await gitAsync(['-C', dir, 'reset', '--hard', 'FETCH_HEAD'], { timeout: 60000 })
+    const commit = await gitAsync(['-C', dir, 'rev-parse', 'HEAD'], { timeout: 20000 }).catch(() => null)
+    fs.writeFileSync(path.join(dir, SNAPSHOT_META), JSON.stringify({ commit, fetchedAt: Date.now(), branch: branch || null }))
+  } catch {}
+}
 const snapshotResult = (dir, source, meta = readSnapshotMeta(dir)) => {
   const root = path.join(dir, 'docs', 'upgrade-guide')
   return { source, root, versions: listGuideVersions(root), commit: meta?.commit ?? null, fetchedAt: meta?.fetchedAt ?? null, branch: meta?.branch ?? GUIDES_BRANCH, stale: source === 'branch-snapshot-stale' }
 }
 
-export function syncBranchSnapshot({ cacheRoot = null, branch = GUIDES_BRANCH, maxAgeMs = METADATA_TTL_MS, now = Date.now(), allowRefresh = true } = {}) {
+export function syncBranchSnapshot({ cacheRoot = null, branch = GUIDES_BRANCH, maxAgeMs = METADATA_TTL_MS, now = Date.now(), allowRefresh = true, backgroundRefresh = false } = {}) {
   const dir = path.join(cacheRoot || defaultCacheRoot(), SNAPSHOT_DIR), root = path.join(dir, 'docs', 'upgrade-guide'), meta = readSnapshotMeta(dir)
   if (fs.existsSync(root) && meta && (!branch || meta.branch === branch) && now - meta.fetchedAt < maxAgeMs) return snapshotResult(dir, 'branch-snapshot', meta)
   if (fs.existsSync(root)) {
+    // stale-while-revalidate：已有可用快照且允许后台刷新时先供本轮扫描（显式标 stale），
+    // 刷新走 detached 子进程不阻塞；指南滞后风险由 stale 标记与 --force/重跑兜底，不再用 1.3s 同步拉取换取。
+    if (backgroundRefresh && allowRefresh && meta) {
+      scheduleSnapshotRefresh(dir, { branch })
+      return { ...snapshotResult(dir, 'branch-snapshot-stale', meta) }
+    }
     if (!allowRefresh) return { ...snapshotResult(dir, 'branch-snapshot-stale', meta), error: '快照已过期且本轮不允许刷新' }
     try {
       gitSync(['-C', dir, 'fetch', '--depth', '1', 'origin', ...(branch ? [branch] : [])])
@@ -167,7 +226,7 @@ export function fetchReleaseNoteIfMissing(targetVersion, { cacheRoot = null } = 
   } catch { return null }
 }
 
-export async function runGuideSync(localVersion, { clone = false, fetcher = null, localClone = null, cacheRoot = null, targetVersion = null, branchSnapshot = false, offline = false } = {}) {
+export async function runGuideSync(localVersion, { clone = false, fetcher = null, localClone = null, cacheRoot = null, targetVersion = null, branchSnapshot = false, offline = false, backgroundRefresh = false } = {}) {
   const cr = cacheRoot || defaultCacheRoot()
   // 本地优先：调用方给了显式目标版本时，指南获取不依赖 npm dist-tags；
   // 没给目标时也只在本地完全无指南可兜底的情况下才把网络失败当错误抛出。
@@ -201,7 +260,7 @@ export async function runGuideSync(localVersion, { clone = false, fetcher = null
   if (guideVersion) {
     if (localCloneRoot && fs.existsSync(localCloneRoot)) guides = { source: 'local-clone', root: localCloneRoot, versions: listGuideVersions(localCloneRoot) }
     if (guides.source === 'unavailable' && branchSnapshot) {
-      const snap = syncBranchSnapshot({ cacheRoot: cr, allowRefresh: clone })
+      const snap = syncBranchSnapshot({ cacheRoot: cr, allowRefresh: clone, backgroundRefresh })
       if (snap.root) guides = snap; else snapshotError = snap.error
     }
     if (guides.source === 'unavailable') {
@@ -229,6 +288,13 @@ export async function runGuideSync(localVersion, { clone = false, fetcher = null
   const metadataSource = metadata?._metadataSource
     || (offline ? 'offline' : targetVersion ? 'skipped-explicit-target' : 'unavailable')
   return { resolution, guides, guideVersion, metadataSource, ...(metadataError && !metadata ? { metadataError: String(metadataError.message || metadataError).slice(0, 200) } : {}) }
+}
+
+// detached 刷新子进程入口：scheduleSnapshotRefresh 以此自调用拉起，argv[2] 即标记，必须在 CLI 解析前拦截，
+// 否则 parseCliFlags 会把标记当成「本机版本」位置参数误解析。
+if (process.argv[2] === '--refresh-snapshot') {
+  await refreshSnapshotInBackground(process.argv[3], process.argv[4] || null)
+  process.exit(0)
 }
 
 if (isMainEntry(import.meta.url)) {

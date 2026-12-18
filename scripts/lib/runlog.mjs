@@ -39,15 +39,25 @@ export function getLogRoot() {
 
 const indexFile = () => path.join(getLogRoot(), 'index.jsonl')
 
+// 工具 git 信息：commit 按 toolDir 进程内缓存（HEAD 不变则复用）；dirty 每次现问——
+// dirty 是工作树瞬时态，缓存它会让同一进程内「提交后未改/改后未提交」都报旧值
+// （自检用例在同一进程内先 clean 后 dirty，已抓到此回归）。写日志收尾的成本只剩 1 次 git status。
+const toolCommitCache = new Map()
 function toolGitInfo(toolDir) {
   if (!toolDir) return { commit: null, dirty: null }
   const env = gitChildEnv().env
-  let commit = null, dirty = null
-  try { commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { env, cwd: toolDir, encoding: 'utf8' }).trim() } catch {}
+  let commit = null
+  if (toolCommitCache.has(toolDir)) commit = toolCommitCache.get(toolDir)
+  else {
+    try { commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { env, cwd: toolDir, encoding: 'utf8' }).trim() } catch {}
+    toolCommitCache.set(toolDir, commit)
+  }
+  let dirty = null
   try { dirty = execFileSync('git', ['status', '--porcelain'], { env, cwd: toolDir, encoding: 'utf8' }).trim().length > 0 } catch {}
   return { commit, dirty }
 }
 
+const pruneState = new Map()
 export function pruneRuns(root = getLogRoot(), { retentionDays = 90, now = Date.now() } = {}) {
   const cutoff = now - retentionDays * 86400_000
   let names = []
@@ -99,7 +109,15 @@ export function writeRunLog(payload, { toolDir, now = new Date() } = {}) {
       durationMs: record.durationMs ?? null,
     }
     fs.appendFileSync(indexFile(), `${JSON.stringify(summary)}\n`)
-    try { pruneRuns(root) } catch {}
+    // 淘汰检查按日节流：每次写日志都全目录 stat + 可能重写整个索引，在收尾关键路径上纯浪费（209 条后明显）。
+    // 当日首写才全扫一次；跨日或长命进程次日首写自动再扫，保留期语义不变（90 天）。
+    try {
+      const dayKey = now.toISOString().slice(0, 10)
+      if (pruneState.get(root) !== dayKey) {
+        pruneRuns(root, { now: now.getTime() })
+        pruneState.set(root, dayKey)
+      }
+    } catch {}
     return { file, index: indexFile() }
   } catch { return null }
 }

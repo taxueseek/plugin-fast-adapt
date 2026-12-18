@@ -3,7 +3,7 @@
 // 事实层（环境/窗口/指南/类型差分/插件快照）→ 规则层（扫描/体检）→ 动作层（fixPlan）
 // → 呈现层（报告/紧凑输出/判定行）只在这里编排一次。run.mjs、fleet-sweep.mjs、
 // write-gate.mjs、lib/index.js 只做参数映射与各自的输出，避免四套编排各自漂移。
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { computeWindow, compareVersions, criticalHighCounts, resolveEntryFile, pickExistingEntry } from './scanner.mjs'
@@ -43,6 +43,36 @@ export function scriptRequiresTsconfig(cmd, all = {}, depth = 0) {
   return Boolean(sub && typeof all?.[sub] === 'string' && scriptRequiresTsconfig(all[sub], all, depth + 1))
 }
 
+// 异步版 npm 脚本执行：与同步版同契约（同状态词表、同 tail 截取、同工具链缺失判定），
+// 只是等子进程期间不冻结事件循环——批处理 Promise.all 才能真并行（原 runTypecheck/runRealSmoke
+// 是 execFileSync，批处理名义并行实际串行等子进程）。同步版保留供既有调用方，不新增同步调用。
+export function runNpmScriptAsync(pluginRoot, scriptName, { timeout } = {}) {
+  const runner = fs.existsSync(path.join(pluginRoot, 'pnpm-lock.yaml')) ? 'pnpm' : 'npm'
+  const started = Date.now()
+  const args = scriptName === 'test' ? ['test'] : ['run', scriptName]
+  return new Promise((resolve) => {
+    const child = spawn(runner, args, { cwd: pluginRoot, shell: SPAWN_SHELL, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = '', errOut = '', done = false
+    const finish = (res) => { if (!done) { done = true; resolve(res) } }
+    const timer = timeout ? setTimeout(() => { try { child.kill('SIGKILL') } catch {} finish({ status: TYPECHECK_STATUS.FAIL, script: scriptName, runner, durationMs: Date.now() - started, tail: (out + errOut).split('\n').slice(-12).join('\n'), hint: `${scriptName} 超过 ${timeout}ms 未返回，已终止——多半是卡在监听或等待输入。`, timedOut: true }) }, timeout) : null
+    child.stdout.on('data', (c) => { out += c; if (out.length > 32 * 1024 * 1024) out = out.slice(-8 * 1024 * 1024) })
+    child.stderr.on('data', (c) => { errOut += c; if (errOut.length > 32 * 1024 * 1024) errOut = errOut.slice(-8 * 1024 * 1024) })
+    child.on('error', (err) => {
+      if (timer) clearTimeout(timer)
+      const tail = String(out || errOut || err.message || '').split('\n').slice(-12).join('\n')
+      if (toolchainMissing(runner, err)) finish({ status: TYPECHECK_STATUS.SKIPPED, script: scriptName, runner, durationMs: Date.now() - started, tail, reason: `${runner} 不在 PATH，${scriptName} 无法执行`, hint: `本机找不到 ${runner} 可执行文件——这是环境缺件，不是插件构建失败。把 ${runner} 的 bin 目录加进 PATH（或改用 npm：删掉 pnpm-lock.yaml 后重跑）再验构建。` })
+      else finish({ status: TYPECHECK_STATUS.FAIL, script: scriptName, runner, durationMs: Date.now() - started, tail, hint: `${scriptName} 红说明插件当前连语法或编译都过不了——适配前先修构建。` })
+    })
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer)
+      if (done) return
+      const combined = out || errOut
+      if (code === 0) finish({ status: TYPECHECK_STATUS.OK, script: scriptName, runner, durationMs: Date.now() - started, tail: out.split('\n').slice(-8).join('\n') })
+      else finish({ status: TYPECHECK_STATUS.FAIL, script: scriptName, runner, durationMs: Date.now() - started, tail: String(combined || '').split('\n').slice(-12).join('\n'), hint: `${scriptName} 红说明插件当前连语法或编译都过不了——适配前先修构建。` })
+    })
+  })
+}
+
 export function runNpmScript(pluginRoot, scriptName, { timeout } = {}) {
   const runner = fs.existsSync(path.join(pluginRoot, 'pnpm-lock.yaml')) ? 'pnpm' : 'npm'
   const started = Date.now()
@@ -63,7 +93,7 @@ export function runNpmScript(pluginRoot, scriptName, { timeout } = {}) {
   }
 }
 
-export function runTypecheck(pluginRoot, pkg, stages) {
+export async function runTypecheck(pluginRoot, pkg, stages) {
   const scriptName = pkg.scripts?.typecheck ? 'typecheck' : pkg.scripts?.check ? 'check' : null
   if (!scriptName) { stages.typecheck = { status: TYPECHECK_STATUS.SKIPPED, reason: '未声明 typecheck 或 check script' }; return }
   if (scriptRequiresTsconfig(pkg.scripts[scriptName], pkg.scripts) && !fs.existsSync(path.join(pluginRoot, 'tsconfig.json'))) {
@@ -74,7 +104,7 @@ export function runTypecheck(pluginRoot, pkg, stages) {
     }
     return
   }
-  stages.typecheck = runNpmScript(pluginRoot, scriptName)
+  stages.typecheck = await runNpmScriptAsync(pluginRoot, scriptName)
 }
 
 const VERIFY_RUNTIME_EXIT = { 1: REAL_SMOKE_STATUS.FAIL, 2: REAL_SMOKE_STATUS.INCONCLUSIVE, 3: REAL_SMOKE_STATUS.SKIPPED }
@@ -87,8 +117,8 @@ function realSmokeEnvGap(tail) {
 }
 
 export function runRealSmoke(pluginRoot, { toolDir }) {
-  if (process.platform === 'win32') return { skipped: true, reason: 'verify-runtime 声明 POSIX-only，Windows 跳过' }
   const script = process.env.PFA_VERIFY_RUNTIME || [path.resolve(toolDir, '../../dsh-plugin-upgrade-skill/skills/plugin-upgrade/scripts/verify-runtime.mjs')].find((c) => fs.existsSync(c))
+  if (process.platform === 'win32') return { skipped: true, reason: 'verify-runtime 声明 POSIX-only，Windows 跳过' }
   if (!script) return { skipped: true, reason: '未找到 verify-runtime.mjs——装原仓库 plugin-upgrade（dsh-plugin-upgrade-skill），或用 PFA_VERIFY_RUNTIME 指定路径' }
   const started = Date.now()
   try {
@@ -105,6 +135,38 @@ export function runRealSmoke(pluginRoot, { toolDir }) {
       hint: label === REAL_SMOKE_STATUS.FAIL ? '真冷启动失败——tail 是 verify-runtime 的归因输出（四类归因以它为准）' : label === REAL_SMOKE_STATUS.INCONCLUSIVE ? (realSmokeEnvGap(err.stdout) ?? '真冷启动不定论（exit 2）——看 tail 判断') : null,
     }
   }
+}
+
+// 异步版真冷启动：与同步版同退出码契约（1 fail / 2 inconclusive / 3 skipped / 143 停机通过），
+// 只是等子进程时不冻结事件循环，批处理可真并行。
+export async function runRealSmokeAsync(pluginRoot, { toolDir }) {
+  const script = process.env.PFA_VERIFY_RUNTIME || [path.resolve(toolDir, '../../dsh-plugin-upgrade-skill/skills/plugin-upgrade/scripts/verify-runtime.mjs')].find((c) => fs.existsSync(c))
+  if (process.platform === 'win32') return { skipped: true, reason: 'verify-runtime 声明 POSIX-only，Windows 跳过' }
+  if (!script) return { skipped: true, reason: '未找到 verify-runtime.mjs——装原仓库 plugin-upgrade（dsh-plugin-upgrade-skill），或用 PFA_VERIFY_RUNTIME 指定路径' }
+  const started = Date.now(), relScript = path.relative(toolDir, script)
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [script, pluginRoot], { shell: SPAWN_SHELL, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = '', errOut = '', done = false
+    const finish = (r) => { if (!done) { done = true; resolve(r) } }
+    const timer = setTimeout(() => { try { child.kill('SIGKILL') } catch {} finish({ status: STAGE_STATUS.ERROR, timedOut: true, script: relScript, durationMs: Date.now() - started, tail: (out + errOut).split('\n').slice(-12).join('\n') }) }, 420_000)
+    child.stdout.on('data', (c) => { out += c; if (out.length > 32 * 1024 * 1024) out = out.slice(-8 * 1024 * 1024) })
+    child.stderr.on('data', (c) => { errOut += c; if (errOut.length > 32 * 1024 * 1024) errOut = errOut.slice(-8 * 1024 * 1024) })
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      finish({ status: STAGE_STATUS.ERROR, exitCode: null, timedOut: false, script: relScript, durationMs: Date.now() - started, tail: String(out || errOut || err.message || '').split('\n').slice(-12).join('\n') })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) return finish({ status: REAL_SMOKE_STATUS.OK, script: relScript, durationMs: Date.now() - started, tail: out.split('\n').slice(-5).join('\n').trim() })
+      if (code === 143) return finish({ status: REAL_SMOKE_STATUS.OK, exitCode: 143, script: relScript, durationMs: Date.now() - started, tail: out.split('\n').slice(-5).join('\n').trim(), note: '包装进程由 SIGTERM (exit 143) 正常终止，判定为停机通过' })
+      const label = VERIFY_RUNTIME_EXIT[code] ?? STAGE_STATUS.ERROR
+      finish({
+        status: label, exitCode: code ?? null, timedOut: false, script: relScript,
+        durationMs: Date.now() - started, tail: String(out || errOut || '').split('\n').slice(-12).join('\n'),
+        hint: label === REAL_SMOKE_STATUS.FAIL ? '真冷启动失败——tail 是 verify-runtime 的归因输出（四类归因以它为准）' : label === REAL_SMOKE_STATUS.INCONCLUSIVE ? (realSmokeEnvGap(out) ?? '真冷启动不定论（exit 2）——看 tail 判断') : null,
+      })
+    })
+  })
 }
 
 export function checkBuild(pluginRoot) {
@@ -156,8 +218,10 @@ export function planFix(pluginDir, pluginPkg, snapshot, { apply = false, files =
   }
 }
 
-/** 指南解析：本地 clone / 分支快照 / tag 缓存优先，显式目标版本不查 npm。 */
-export async function resolveGuidesForWindow({ windowLocal, windowTarget, offline, noClone, guideCache = null }) {
+/** 指南解析：本地 clone / 分支快照 / tag 缓存优先，显式目标版本不查 npm。
+ *  过期分支快照走后台刷新（stale-while-revalidate）：本轮用旧快照扫描并标 stale，
+ *  不用同步 git 拉取阻塞检查；无任何本地快照时仍同步拉取（首跑/冷缓存的正确性优先）。 */
+export async function resolveGuidesForWindow({ windowLocal, windowTarget, offline, noClone, guideCache = null, backgroundRefresh = true }) {
   if (offline) return { stage: { status: STAGE_STATUS.SKIPPED, reason: '--offline' }, guideRoot: null }
   if (!windowLocal || !windowTarget) return { stage: undefined, guideRoot: null }
   const gKey = `${windowLocal}->${windowTarget}:${!noClone}`
@@ -167,7 +231,7 @@ export async function resolveGuidesForWindow({ windowLocal, windowTarget, offlin
   }
   const s = Date.now()
   try {
-    const cloned = await runGuideSync(windowLocal, { clone: !noClone, targetVersion: windowTarget, branchSnapshot: true })
+    const cloned = await runGuideSync(windowLocal, { clone: !noClone, targetVersion: windowTarget, branchSnapshot: true, backgroundRefresh })
     const stage = { status: STAGE_STATUS.OK, durationMs: Date.now() - s, output: cloned }
     const guideRoot = cloned?.guides?.root ?? null
     guideCache?.set(gKey, { stage, guideRoot })
@@ -226,9 +290,11 @@ export async function analyzePlugin(pluginDir, options = {}) {
   const startedAt = Date.now(), stages = {}
   const pluginDirAbs = path.resolve(pluginDir)
   const pluginPkg = readPackageJsonStrict(pluginDirAbs)
+  const tEnv = Date.now()
   const env = envOverride || (shared.baseEnv ? deriveTargetEnvironment(shared.baseEnv, pluginDirAbs, { skipTsconfig: Boolean(shared.skipTsconfig) }) : probeEnvironment(pluginDirAbs))
+  const envMs = Date.now() - tEnv
   stages.env = {
-    status: STAGE_STATUS.OK, globalDsh: env.globalDsh, desktopApp: env.desktopApp, profiles: env.profiles,
+    status: STAGE_STATUS.OK, durationMs: envMs, globalDsh: env.globalDsh, desktopApp: env.desktopApp, profiles: env.profiles,
     overlayFindings: env.overlayFindings?.length ?? 0, sharedFarmBroken: env.sharedFarmFindings?.brokenCount ?? 0,
     sharedFarmHostBacked: env.sharedFarmFindings?.hostBackedBroken ?? 0, runningProcesses: env.runningProcesses?.length ?? 0,
     activation: env.activation?.verdict ?? null, ghostHost: env.ghostHost ?? null, falseGreen: env.falseGreen ?? null,
@@ -286,11 +352,14 @@ export async function analyzePlugin(pluginDir, options = {}) {
     guideRoot = g.guideRoot
   }
 
+  const tTypes = Date.now()
   stages.typesDiff = skipTypesDiff
-    ? { status: STAGE_STATUS.SKIPPED, reason: '调用方跳过类型差分' }
-    : await resolveTypesDiff({ offline, windowLocal, windowTarget, env, checkUpstream, guideRoot, shared })
+    ? { status: STAGE_STATUS.SKIPPED, reason: '调用方跳过类型差分', durationMs: 0 }
+    : { ...(await resolveTypesDiff({ offline, windowLocal, windowTarget, env, checkUpstream, guideRoot, shared })), durationMs: Date.now() - tTypes }
 
+  const tSnap = Date.now()
   const snapshot = snapshotOverride || createPluginSnapshot(pluginDirAbs)
+  const snapshotMs = Date.now() - tSnap
 
   let scanResult = null
   if (guideRoot && (windowTarget || scanAllGuides)) {
@@ -305,18 +374,22 @@ export async function analyzePlugin(pluginDir, options = {}) {
   }
 
   let auditReport = null
+  const tAudit = Date.now()
   try {
     auditReport = auditPlugin(pluginDirAbs, { scanResult, targetVersion: windowTarget, hostInfo: env.globalDsh ?? null, capabilities: windowTarget === env.globalDsh?.version ? env.hostCapabilities : null, snapshot })
-    stages.audit = { status: STAGE_STATUS.OK, scores: auditReport.scores, overallScore: auditReport.overallScore, findings: auditReport.findings.length }
-  } catch (err) { stages.audit = { status: STAGE_STATUS.ERROR, error: err.message?.slice(0, 500) } }
+    stages.audit = { status: STAGE_STATUS.OK, durationMs: Date.now() - tAudit, scores: auditReport.scores, overallScore: auditReport.overallScore, findings: auditReport.findings.length }
+  } catch (err) { stages.audit = { status: STAGE_STATUS.ERROR, durationMs: Date.now() - tAudit, error: err.message?.slice(0, 500) } }
 
   // 默认产出 fixPlan（dry-run）；fix=true 时并入 fix 字段，applyFix=true 才落盘。
   let fixPlan = null, fixReport = null
+  const tFix = Date.now()
   if (pluginPkg && snapshot) {
     const planned = planFix(pluginDirAbs, pluginPkg, snapshot, { apply: Boolean(fix && applyFix) })
     fixPlan = planned?.report || null
     if (fix && fixPlan) fixReport = fixPlan
   }
+  stages.fix = { durationMs: Date.now() - tFix, ...(fixPlan ? { mode: fixPlan.mode, hasChanges: fixPlan.hasChanges } : { skipped: true }) }
+  stages.snapshot = { durationMs: snapshotMs }
 
   let smokeResult = null
   const buildCheck = checkBuild(pluginDirAbs)
@@ -454,10 +527,14 @@ export async function runPluginCheck(pluginDir, options = {}) {
   const { env, hostVersion, hostSource, officialTarget, versionResult, pluginUpstream, windowInfo, auditReport, scanResult, fixPlan, fixReport, smokeResult, stages } = analysis
   const { local: windowLocal, target: windowTarget } = windowInfo
 
-  // typecheck / tests / real-smoke（动作层，保持 run.mjs 语义）
-  if (!noTypecheck) runTypecheck(pluginDirAbs, pluginPkg, stages)
-  if (runTests) stages.tests = pluginPkg.scripts?.test ? runNpmScript(pluginDirAbs, 'test', { timeout: 120_000 }) : { status: TYPECHECK_STATUS.SKIPPED, reason: '未声明 test script' }
-  const realSmokeRes = realSmoke ? runRealSmoke(pluginDirAbs, { toolDir }) : null
+  // typecheck / tests / real-smoke（动作层，保持 run.mjs 语义）：三者无依赖，并行等子进程。
+  const [realSmokeRes] = await Promise.all([
+    realSmoke ? runRealSmokeAsync(pluginDirAbs, { toolDir }) : Promise.resolve(null),
+    (async () => {
+      if (!noTypecheck) await runTypecheck(pluginDirAbs, pluginPkg, stages)
+      if (runTests) stages.tests = pluginPkg.scripts?.test ? await runNpmScriptAsync(pluginDirAbs, 'test', { timeout: 120_000 }) : { status: TYPECHECK_STATUS.SKIPPED, reason: '未声明 test script' }
+    })(),
+  ])
 
   const guideError = stages.guides?.error || stages.guides?.output?.guides?.error || null
   const skipReason = guideError ? `指南拉取失败: ${String(guideError).slice(0, 200)}`

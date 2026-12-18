@@ -18,6 +18,8 @@ import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
 import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
 import { dirFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
+import { Worker } from 'node:worker_threads'
+import { fileURLToPath } from 'node:url'
 
 const FLEET_USAGE = [
   '用法: node scripts/fleet-sweep.mjs [目录...] [选项]',
@@ -206,7 +208,7 @@ export function discoverHostLogOnlyPlugins(runs, rawList, { dshHome = null, prof
   return out
 }
 
-export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null, logFailuresByProfile = null, logFailuresByDirByProfile = null } = {}) {
+export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null, logFailuresByProfile = null, logFailuresByDirByProfile = null, prefetched = null } = {}) {
   const item = typeof rawItem === 'string' ? { name: path.basename(rawItem), dir: rawItem, profile: 'workspace', platform: 'core', state: LIFECYCLE_STATE.WORKSPACE, installed: false, sourceType: 'WORKSPACE' } : rawItem
   const dir = item.dir, bareName = String(item.name || '').replace(/^@deepseek-ai\//, ''), suffix = `-${bareName}`
   const matchHostPkg = (set, exact) => Boolean(set && (set.has(exact) || (bareName.includes('-') && [...set].some((p) => p.endsWith(suffix)))))
@@ -223,11 +225,11 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   const pkgKey = dir && item.installed && !applyCompat && auditCache && pkg.name && pkg.version && pkg.version !== '0.0.0' ? `pkg:${pkg.name}@${pkg.version}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
   const cached = (dirKey && auditCache.get(dirKey)) || (pkgKey && auditCache.get(pkgKey)) || null
 
-  const build = cached ? cached.build : dir ? checkBuild(dir) : { ok: true, status: BUILD_STATUS.NOT_APPLICABLE }
+  const build = cached ? cached.build : prefetched?.build || (dir ? checkBuild(dir) : { ok: true, status: BUILD_STATUS.NOT_APPLICABLE })
   let platformHostInfo = platformTarget && hostInfo ? { ...hostInfo, version: platformTarget } : hostInfo
   if (useAsar && platformHostInfo) platformHostInfo = { ...platformHostInfo, asarPackages }
   const caps = item.platform === 'app' ? envData?.desktopCapabilities : envData?.hostCapabilities
-  let audit = cached?.audit || null
+  let audit = cached?.audit || prefetched?.audit || null
   if (!audit) {
     if (dir) {
       try { audit = auditPlugin(dir, { hostInfo: platformHostInfo, targetVersion: effectiveTarget, capabilities: caps }) }
@@ -236,6 +238,11 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
     else if (isUnloadResidual) {
       audit = { overallScore: null, scores: {}, findings: [{ severity: 'MEDIUM', title: item.sourceType === 'HOST-LOG' ? '目录未解析: 宿主日志点名但按约定路径找不到插件目录，无法体检' : '目录未解析: profile 已声明但按约定路径找不到插件目录（可能为卸载残留、条目 id 与包名不同名或装在约定外位置），无法体检' }], peerPatch: [], compatPatch: [], unloadResidual: true }
     } else audit = { overallScore: 100, scores: { performance: 100, resilience: 100, contextBudget: 100, lifecycle: 100 }, findings: [], peerPatch: [], compatPatch: [] }
+    if (dirKey) auditCache.set(dirKey, { build, audit })
+    if (pkgKey) auditCache.set(pkgKey, { build, audit })
+  } else if (!cached && prefetched && dir) {
+    // 并行预取结果同样回写缓存：原同步路径在算出 audit 后 set 落盘，预取只是把计算挪到线程，
+    // 跳过回写会让磁盘缓存永远为空、每轮全量重算（实测冷缓存三连 miss 已抓到）。
     if (dirKey) auditCache.set(dirKey, { build, audit })
     if (pkgKey) auditCache.set(pkgKey, { build, audit })
   }
@@ -340,6 +347,39 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
   }
 }
 
+// 舰队审计并行池：按 (dir,target,useAsar) 去重后分发到工作线程；任一线程失败/不可用整池降级同步（结果不变，只慢）。
+// 前置条件（主线程算齐才敢并行）：缓存命中判定、pkgKey 判据、platformHostInfo 与 caps 全部与同步路径同源——
+// 线程只替代 auditPlugin+checkBuild 两步纯计算，applyCompat/写缓存/日志映射仍单线程串行，顺序与结果不变。
+async function prefetchFleetAudits(plan, { concurrency = 4 } = {}) {
+  const out = new Map()
+  const jobs = [...plan.entries()]
+  if (!jobs.length || process.env.DSH_PFA_NO_WORKERS === '1') return out
+  const workerFile = fileURLToPath(new URL('./lib/fleet-audit-worker.mjs', import.meta.url))
+  const lanes = Math.min(concurrency, jobs.length)
+  const cursor = { i: 0 }
+  await Promise.all(Array.from({ length: lanes }, async () => {
+    let worker = null
+    try {
+      worker = new Worker(workerFile)
+      worker.on('error', () => {})
+      while (cursor.i < jobs.length) {
+        const idx = cursor.i++
+        const [key, job] = jobs[idx]
+        const res = await new Promise((resolve) => {
+          const onMsg = (m) => { if (m && m.id === idx) { worker.off('message', onMsg); resolve(m) } }
+          worker.on('message', onMsg)
+          worker.once('error', () => resolve({ id: idx, ok: false, error: 'worker error' }))
+          worker.postMessage({ id: idx, dir: job.dir, hostInfo: job.hostInfo, targetVersion: job.targetVersion, capabilities: job.capabilities })
+        })
+        if (res && res.ok) out.set(key, { build: res.build, audit: res.audit })
+        // 失败不写 out：inspectPluginItem 走同步路径重试，保证结果与原同步一致
+      }
+    } catch { /* 建池失败：整池降级，调用方同步算 */ }
+    finally { try { await worker?.terminate() } catch {} }
+  }))
+  return out
+}
+
 export async function runFleetSweep(argv = process.argv.slice(2)) {
   const startedAt = Date.now(), args = parseArgs(argv)
   const envData = probeEnvironment(process.cwd(), { skipTsconfig: true, skipActivation: true })
@@ -381,7 +421,40 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   let hostScopePackages = null
   if (hostInfo?.location) try { hostScopePackages = new Set(fs.readdirSync(path.join(hostInfo.location, 'node_modules', '@deepseek-ai'))) } catch {}
   const auditCache = createPersistentAuditCache({ hostVersion: hostInfo?.version, desktopHostVersion: envData?.desktopApp?.hostVersion })
-  let items = rawList.map((item) => inspectPluginItem(item, { hostInfo, targetVersion: targetVer, envData, applyCompat: args.applyCompat, auditCache, asarPackages, hostScopePackages, logFailures, logFailuresByDir, logFailuresByProfile, logFailuresByDirByProfile }))
+  // 并行预取：先在主线程按同步判据算好每项的 (dirKey,pkgKey,cached,effectiveTarget,platformHostInfo,caps)，
+  // 未命中缓存且有 dir 的纯审计任务去重后分发工作线程；applyCompat 需落盘后复审，保持串行同步路径。
+  let prefetched = new Map()
+  if (!args.applyCompat) {
+    const plan = new Map()
+    for (const rawItem of rawList) {
+      const item = typeof rawItem === 'string' ? { name: path.basename(rawItem), dir: rawItem, platform: 'core', installed: false } : rawItem
+      const dir = item.dir
+      if (!dir) continue
+      const pkg = readPackageJson(dir) || { name: item.name, version: '0.0.0' }
+      const appHostVer = envData?.desktopApp?.hostVersion || null
+      const platformTarget = item.platform === 'app' && appHostVer ? appHostVer : null
+      const effectiveTarget = platformTarget || targetVer || hostInfo?.version || null
+      const useAsar = item.platform === 'app' && Boolean(asarPackages)
+      const dirKey = `${dir}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}`
+      const pkgKey = item.installed && pkg.name && pkg.version && pkg.version !== '0.0.0' ? `pkg:${pkg.name}@${pkg.version}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
+      if (auditCache.get(dirKey) || (pkgKey && auditCache.get(pkgKey))) continue
+      if (plan.has(dirKey)) continue
+      let platformHostInfo = platformTarget && hostInfo ? { ...hostInfo, version: platformTarget } : hostInfo
+      if (useAsar && platformHostInfo) platformHostInfo = { ...platformHostInfo, asarPackages: [...asarPackages] }
+      const caps = item.platform === 'app' ? envData?.desktopCapabilities : envData?.hostCapabilities
+      plan.set(dirKey, { dir, hostInfo: platformHostInfo, targetVersion: effectiveTarget, capabilities: caps || null })
+    }
+    prefetched = await prefetchFleetAudits(plan)
+  }
+  let items = rawList.map((item) => {
+    const norm = typeof item === 'string' ? { name: path.basename(item), dir: item, platform: 'core', installed: false } : item
+    const appHostVer = envData?.desktopApp?.hostVersion || null
+    const platformTarget = norm.platform === 'app' && appHostVer ? appHostVer : null
+    const effectiveTarget = platformTarget || targetVer || hostInfo?.version || null
+    const useAsar = norm.platform === 'app' && Boolean(asarPackages)
+    const dirKey = norm.dir ? `${norm.dir}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
+    return inspectPluginItem(item, { hostInfo, targetVersion: targetVer, envData, applyCompat: args.applyCompat, auditCache, asarPackages, hostScopePackages, logFailures, logFailuresByDir, logFailuresByProfile, logFailuresByDirByProfile, prefetched: dirKey ? prefetched.get(dirKey) || null : null })
+  })
   auditCache.flush()
 
   if (args.profile) items = items.filter((x) => x.profile === args.profile)
@@ -416,7 +489,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     desktopHostVersion: envData?.desktopApp?.hostVersion || null, targetVersionByPlatform: { app: envData?.desktopApp?.hostVersion || targetVer, web: targetVer },
     activeHostProcesses: (envData.runningProcesses || []).length,
     cuaReadiness: envData?.cua?.verdict || 'unknown',
-    cua: envData?.cua ? { verdict: envData.cua.verdict, supportedOs: envData.cua.supportedOs, hostReady: envData.cua.hostReady, uiCuaEnabled: envData.cua.uiCuaEnabled, cuaMcpProfile: envData.cua.cuaMcpProfile } : null,
+    cua: envData?.cua ? { verdict: envData.cua.verdict, supportedOs: envData.cua.supportedOs, hostReady: envData.cua.hostReady, cuaDefaultEnabled: envData.cua.cuaDefaultEnabled, uiCuaEnabled: envData.cua.uiCuaEnabled, uiCuaDisabled: envData.cua.uiCuaDisabled, cuaMcpProfile: envData.cua.cuaMcpProfile } : null,
     cache: auditCache.stats || null,
     byPlatform: { webCount: byPlatform.web.length, appCount: byPlatform.app.length, coreCount: byPlatform.core.length },
     byState: { runningCount: byState.running.length, enabledCount: byState.enabled.length, disabledCount: byState.disabled.length, workspaceCount: byState.workspace.length },
