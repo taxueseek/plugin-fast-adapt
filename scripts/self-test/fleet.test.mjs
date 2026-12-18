@@ -526,6 +526,33 @@ test('fleet：审计器自身异常不伪装成插件 CRITICAL、不写持久缓
   assert.strictEqual(writes.length, 0, '异常审计结果不得写入持久缓存，避免工具修复后仍吃旧结论')
 })
 
+test('fleet：损坏/缺失 package.json 归因为插件清单问题，不伪装成审计器异常且允许缓存', () => {
+  const hostInfo = { version: '0.3.0', location: tmpPluginDir('manifest-host') }
+  const workspaceItem = (name, dir) => ({ name, dir, profile: 'workspace', platform: 'core', state: 'WORKSPACE', installed: false })
+
+  // 非法 JSON：checkBuild 判 broken 并给解析原因；审计侧不再叠加“审计器自身异常”。
+  const corrupt = tmpPluginDir('manifest-corrupt')
+  fs.writeFileSync(path.join(corrupt, 'package.json'), '{not json')
+  fs.writeFileSync(path.join(corrupt, 'index.js'), 'export default {}')
+  const corruptCache = new Map()
+  const corruptRes = inspectPluginItem(workspaceItem('corrupt-demo', corrupt), { hostInfo, auditCache: corruptCache })
+  assert.ok(!corruptRes.auditError, '清单损坏是插件问题，不应标成审计工具异常')
+  assert.equal(corruptRes.healthStatus, 'broken')
+  assert.ok(corruptRes.issues.some((i) => String(i).includes('package.json')), `应给出清单解析原因：${JSON.stringify(corruptRes.issues)}`)
+  assert.ok(!corruptRes.issues.some((i) => String(i).includes('审计未完成')), '不应再误报为审计器未完成')
+  assert.equal(corruptCache.size, 1, '确定性清单结论应写 dir 缓存（修复后凭目录指纹失效）')
+
+  // 缺失 package.json：checkBuild 按 N/A 放行，审计侧必须给 MEDIUM，不能让空目录假绿。
+  const missing = tmpPluginDir('manifest-missing')
+  const missingCache = new Map()
+  const missingRes = inspectPluginItem(workspaceItem('missing-demo', missing), { hostInfo, auditCache: missingCache })
+  assert.ok(!missingRes.auditError)
+  assert.equal(missingRes.healthStatus, 'warning')
+  assert.equal(missingRes.mediumCount, 1)
+  assert.ok(missingRes.issues.some((i) => String(i).includes('缺少 package.json')), `实际：${JSON.stringify(missingRes.issues)}`)
+  assert.equal(missingCache.size, 1)
+})
+
 test('回归：pkg 跨目录缓存只在内容同源时复用，同版本不同构建不串结论（2026-12-18 connector-hub 实录）', () => {
   const make = (label, body) => {
     const dir = tmpPluginDir(label)

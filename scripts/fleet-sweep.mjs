@@ -7,7 +7,7 @@ import { printJson, isPluginForm } from './lib/scanner.mjs'
 import { probeEnvironment } from './env-doctor.mjs'
 import { auditPlugin, peerPatchFor, compatPatchFor } from './plugin-audit.mjs'
 import { checkBuild, cuaVerifyPlanFor } from './lib/engine.mjs'
-import { readPackageJson, readPackageJsonStrict } from './lib/package-json.mjs'
+import { readPackageJson, readPackageJsonStrict, probePackageJson } from './lib/package-json.mjs'
 import { NO_BACKUP, backupBeforeWrite } from './lib/backup.mjs'
 import { diagnoseLogs } from './log-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
@@ -17,7 +17,7 @@ import { cacheRoot } from './lib/cache-root.mjs'
 import { listAsarDshPackages } from './lib/desktop-app.mjs'
 import { hasHostPackage } from './lib/host-scope.mjs'
 import { checkPrBaselineAsync, PR_BASELINE_STATES } from './lib/pr-gate.mjs'
-import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, GHOST_HOST_VERDICT } from './lib/run-states.mjs'
+import { BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, GHOST_HOST_VERDICT, PKG_PROBE_STATUS } from './lib/run-states.mjs'
 import { dirFingerprint, isTruncatedFingerprint, packageContentFingerprint, writeJsonAtomic, readJsonSafe } from './lib/fingerprint.mjs'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
@@ -247,6 +247,24 @@ function cachedAuditFor(auditCache, { dir, dirKey, pkgKey }) {
   return null
 }
 
+// package.json 缺失/非法时审计器无法建立包模型（auditPlugin 会硬抛）。这是插件自身的安装或构建
+// 损坏，不是审计工具异常：不能走 auditToolFailure 的“工具 bug、不缓存”通道。
+// 非法 JSON 的具体原因已由 checkBuild 判为 BROKEN 并给出，这里不再重复扣一条 MEDIUM；
+// 缺 package.json 时 checkBuild 按 N/A 放行，需要一条 MEDIUM 防止空目录被当成健康。
+// 结论允许按目录指纹缓存：清单被修复后 mtime/size 变化，dir 缓存自动失效重审。
+function manifestUnreadableAudit(probe) {
+  if (probe?.status === PKG_PROBE_STATUS.CORRUPT) {
+    return { overallScore: null, scores: {}, findings: [], peerPatch: [], compatPatch: [] }
+  }
+  return {
+    overallScore: null,
+    scores: {},
+    findings: [{ severity: 'MEDIUM', title: '缺少 package.json，无法完成体检；插件目录可能不完整或已被清理' }],
+    peerPatch: [],
+    compatPatch: [],
+  }
+}
+
 export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = null, envData = null, applyCompat = false, auditCache = null, asarPackages = null, hostScopePackages = null, logFailures = null, logFailuresByDir = null, logFailuresByProfile = null, logFailuresByDirByProfile = null, prefetched = null } = {}) {
   const item = typeof rawItem === 'string' ? { name: path.basename(rawItem), dir: rawItem, profile: 'workspace', platform: 'core', state: LIFECYCLE_STATE.WORKSPACE, installed: false, sourceType: 'WORKSPACE' } : rawItem
   const dir = item.dir, bareName = String(item.name || '').replace(/^@deepseek-ai\//, ''), suffix = `-${bareName}`
@@ -258,7 +276,9 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   const appHostVer = envData?.desktopApp?.hostVersion || null
   const platformTarget = item.platform === 'app' && appHostVer ? appHostVer : null
   const effectiveTarget = platformTarget || targetVersion || hostInfo?.version || null
-  const pkg = (dir && readPackageJson(dir)) || { name: item.name, version: '0.0.0' }
+  const pkgProbe = dir ? probePackageJson(dir) : null
+  const pkg = pkgProbe?.pkg || { name: item.name, version: '0.0.0' }
+  const manifestUnreadable = Boolean(dir && pkgProbe && (pkgProbe.status === PKG_PROBE_STATUS.CORRUPT || pkgProbe.status === PKG_PROBE_STATUS.MISSING))
   const useAsar = item.platform === 'app' && Boolean(asarPackages)
   const dirKey = dir && !applyCompat && auditCache ? `${dir}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
   const pkgKey = dir && item.installed && !applyCompat && auditCache && pkg.name && pkg.version && pkg.version !== '0.0.0' ? `pkg:${pkg.name}@${pkg.version}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
@@ -270,7 +290,8 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   const caps = item.platform === 'app' ? envData?.desktopCapabilities : envData?.hostCapabilities
   let audit = cached?.audit || prefetched?.audit || null
   if (!audit) {
-    if (dir) {
+    if (dir && manifestUnreadable) audit = manifestUnreadableAudit(pkgProbe)
+    else if (dir) {
       try { audit = auditPlugin(dir, { hostInfo: platformHostInfo, targetVersion: effectiveTarget, capabilities: caps }) }
       catch (err) { audit = auditToolFailure(err) }
     } else if (isHostBundled) audit = { overallScore: null, scores: {}, findings: [], peerPatch: [], compatPatch: [], hostBundled: true }
@@ -480,7 +501,8 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
       const item = typeof rawItem === 'string' ? { name: path.basename(rawItem), dir: rawItem, platform: 'core', installed: false } : rawItem
       const dir = item.dir
       if (!dir) continue
-      const pkg = readPackageJson(dir) || { name: item.name, version: '0.0.0' }
+      const pkgProbe = probePackageJson(dir)
+      const pkg = pkgProbe.pkg || { name: item.name, version: '0.0.0' }
       const appHostVer = envData?.desktopApp?.hostVersion || null
       const platformTarget = item.platform === 'app' && appHostVer ? appHostVer : null
       const effectiveTarget = platformTarget || targetVer || hostInfo?.version || null
@@ -488,6 +510,8 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
       const dirKey = `${dir}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}`
       const pkgKey = item.installed && pkg.name && pkg.version && pkg.version !== '0.0.0' ? `pkg:${pkg.name}@${pkg.version}\0${effectiveTarget || ''}\0${useAsar ? 'asar' : 'npm'}` : null
       if (cachedAuditFor(auditCache, { dir, dirKey, pkgKey })) continue
+      // 清单缺失/非法是确定性插件问题，工作线程内 auditPlugin 必抛错再回退；留主线程直接归因，不占线程往返。
+      if (pkgProbe.status !== PKG_PROBE_STATUS.OK) continue
       if (plan.has(dirKey)) continue
       let platformHostInfo = platformTarget && hostInfo ? { ...hostInfo, version: platformTarget } : hostInfo
       if (useAsar && platformHostInfo) platformHostInfo = { ...platformHostInfo, asarPackages: [...asarPackages] }
