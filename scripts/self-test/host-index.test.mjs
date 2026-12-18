@@ -10,8 +10,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
 import { buildHostIndex, ensureHostIndex, querySymbol, diffHostIndexes, indexFilePath } from '../lib/host-index.mjs'
-import { SYMBOL_TEXT_PRESENCE } from '../lib/run-states.mjs'
-import { querySeams } from '../seams.mjs'
+import { SYMBOL_TEXT_PRESENCE, GUIDE_STATE } from '../lib/run-states.mjs'
+import { querySeams, resolveGuideRoot } from '../seams.mjs'
 
 /** 假宿主树：files 个普通文件，needle 放在第 files 个（超出旧 300 文件截断）。 */
 function fakeHost(name, { files = 350, needle = 'defineTool', extra = null } = {}) {
@@ -108,4 +108,60 @@ test('seams 接上索引：宿主证据带命中文件数、行号证据与索�
   assert.ok(r.hostEvidence.evidence[0].line >= 1, '证据要带行号')
   assert.strictEqual(r.hostEvidence.index.source, 'memory', '显式宿主不落盘')
   assert.ok(r.hostEvidence.caveat.includes('弱证据'), '证据强度要如实标注')
+})
+
+test('指南侧没读到时不说「指南未提及」：四态各给各的结论，宿主证据照给', () => {
+  const root = fakeHost('hi-guide-state', { files: 8, needle: 'guideStateProbe' })
+  const hostInfo = { version: '0.0.0-test', source: 'test', location: path.join(root, 'lib') }
+  const query = 'guideStateProbe'
+
+  // 1. 根可读但一份指南都没有
+  const empty = querySeams(query, { guideRoot: tmpPluginDir('hi-guide-empty'), hostInfo })
+  assert.strictEqual(empty.guide.state, GUIDE_STATE.EMPTY)
+  assert.strictEqual(empty.hostEvidence.status, SYMBOL_TEXT_PRESENCE.TEXT_PRESENT, '宿主侧证据不能被指南侧拖累')
+  assert.strictEqual(empty.conclusion.verdict, 'text-present-guide-unavailable')
+  assert.ok(!empty.conclusion.text.includes('指南未提及'), '没读到指南不能说「指南未提及」')
+  assert.ok(empty.conclusion.text.includes('这一路没核查'), '要写明这一路没核查')
+
+  // 2. 本机没有指南根
+  const noRoot = querySeams(query, { guideRootInfo: { root: null, source: 'none' }, hostInfo })
+  assert.strictEqual(noRoot.guide.state, GUIDE_STATE.NO_ROOT)
+  assert.strictEqual(noRoot.conclusion.verdict, 'text-present-guide-unavailable')
+  assert.ok(!noRoot.conclusion.text.includes('指南未提及'))
+
+  // 3. 指南侧读不到（缓存根不是目录）
+  const unreadable = querySeams(query, { guideRootInfo: { root: null, source: 'none', state: GUIDE_STATE.UNREADABLE, reason: 'ENOTDIR' }, hostInfo })
+  assert.strictEqual(unreadable.guide.state, GUIDE_STATE.UNREADABLE)
+  assert.ok(unreadable.conclusion.text.includes('ENOTDIR'), '读不到的原因要写进结论')
+
+  // 4. 对照：真读到指南但没提这个词，才配说「指南未提及」
+  const guideRoot = tmpPluginDir('hi-guide-loaded')
+  const guideFile = path.join(guideRoot, 'v0.2.1-alpha.2', 'topic-fixture', 'guide.md')
+  fs.mkdirSync(path.dirname(guideFile), { recursive: true })
+  fs.writeFileSync(guideFile, '---\nkind: upgrade-guide\ndescription: "fixture"\n---\n# Fixture change\n\n## Change\n\nThe package @deepseek-ai/dsh-settings was removed.\n\n## Migration\n\n1. Replace legacyEntryWay() with modernEntryWay().\n')
+  const loaded = querySeams(query, { guideRoot, hostInfo })
+  assert.strictEqual(loaded.guide.state, GUIDE_STATE.LOADED, '读到了指南就要如实标 loaded')
+  assert.strictEqual(loaded.conclusion.verdict, 'text-present-no-guide-record', '读到了才用原判据')
+  assert.ok(loaded.conclusion.text.includes('指南未提及'))
+})
+
+test('resolveGuideRoot：缓存根读不到与本机没有缓存要分开报', () => {
+  const prev = process.env.DSH_PFA_CACHE_DIR
+  try {
+    const notADir = path.join(tmpPluginDir('hi-cache-notdir'), 'cache-is-a-file')
+    fs.writeFileSync(notADir, 'x')
+    process.env.DSH_PFA_CACHE_DIR = notADir
+    const broken = resolveGuideRoot({})
+    assert.strictEqual(broken.root, null)
+    assert.strictEqual(broken.state, GUIDE_STATE.UNREADABLE, '读不到不能报成「本机没有缓存」')
+    assert.ok(broken.reason, '要带原因')
+
+    process.env.DSH_PFA_CACHE_DIR = path.join(tmpPluginDir('hi-cache-missing'), 'nope')
+    const missing = resolveGuideRoot({})
+    assert.strictEqual(missing.root, null)
+    assert.notStrictEqual(missing.state, GUIDE_STATE.UNREADABLE, '目录不存在是常态，不是读不到')
+  } finally {
+    if (prev === undefined) delete process.env.DSH_PFA_CACHE_DIR
+    else process.env.DSH_PFA_CACHE_DIR = prev
+  }
 })

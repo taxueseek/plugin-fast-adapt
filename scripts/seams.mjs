@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { printJson, compareVersions, packageBase } from './lib/scanner.mjs'
-import { SYMBOL_TEXT_PRESENCE } from './lib/run-states.mjs'
+import { SYMBOL_TEXT_PRESENCE, GUIDE_STATE } from './lib/run-states.mjs'
 import { loadGuides, listGuideVersions } from './lib/guide-parser.mjs'
 import { pickMigrationSteps } from './code-scan.mjs'
 import { syncGuides } from './guide-sync.mjs'
@@ -24,7 +24,10 @@ export function resolveGuideRoot({ explicit = null, hostVersion = null } = {}) {
       const root = path.join(cr, `harness-dsh-v${v}`, 'docs', 'upgrade-guide')
       if (fs.existsSync(root)) return { root, source: 'cache-latest' }
     }
-  } catch {}
+  } catch (err) {
+    // 缓存根读不到与「本机没有缓存」是两回事：前者不能当后者报，否则结论会说「指南没提」。
+    if (err?.code !== 'ENOENT') return { root: null, source: 'none', state: GUIDE_STATE.UNREADABLE, reason: String(err?.code || err?.message || err) }
+  }
   return { root: null, source: 'none' }
 }
 
@@ -107,7 +110,15 @@ export function parseEventMatrixTable(docText) {
   return out
 }
 
-function synthesize(query, ge, he, seam, ev) {
+// 指南侧四态：读到指南 / 根可读但一份都没有 / 没有根 / 读不到。
+// 只有第一态才配说「指南未提及」，其余三态说这句话就是把没读到当没有。
+const GUIDE_UNAVAILABLE_TEXT = {
+  [GUIDE_STATE.EMPTY]: '指南根可读但一份指南都没有',
+  [GUIDE_STATE.NO_ROOT]: '本机没有指南根',
+  [GUIDE_STATE.UNREADABLE]: '指南侧读不到',
+}
+
+function synthesize(query, ge, he, seam, ev, guide = { state: GUIDE_STATE.LOADED, error: null }) {
   if (seam) return { verdict: 'confirmed-seam', text: `上游 capability-seams 确认：${seam.key} 是「${seam.owningPkg || '宿主'}」拥有的 ${seam.role === 'core' ? '核心服务' : seam.role === 'seam' ? '可替换能力 Seam' : '独立服务'}${seam.providers.length ? `（实现包: ${seam.providers.join(', ')}）` : ''}。${seam.description ? `说明: ${seam.description}` : ''}` }
   if (ev) return { verdict: 'confirmed-event', text: `上游 event-producer-consumer 确认：事件「${ev.event}」模式为 ${ev.mode}${ev.mode === 'waterfall' ? '（责任链模式：监听器必须调 next() 透传）' : ''}。声明位置: ${ev.declaredIn}` }
   const kinds = new Set(ge.map((e) => e.kind))
@@ -120,18 +131,40 @@ function synthesize(query, ge, he, seam, ev) {
   if (kinds.has('changed-member') || kinds.has('changed-constant')) {
     return { verdict: 'guide-claim-member', text: `指南标为已变更成员/常量，${he?.status === SYMBOL_TEXT_PRESENCE.TEXT_PRESENT ? '宿主源码仍出现该词（弱证据）' : he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT ? '宿主源码零命中' : '宿主侧未能实测'}` }
   }
-  if (he?.status === 'present') return { verdict: 'host-present-no-guide-record', text: '宿主里有这个包，指南走廊未提及——升级窗口扫一遍 code-scan 更稳' }
-  if (he?.status === 'absent') return { verdict: 'host-absent-no-guide-record', text: '宿主里没有这个包，指南也未提及——本来就不存在，或名字拼写有误' }
-  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_PRESENT) return { verdict: 'text-present-no-guide-record', text: '宿主源码有该词（弱证据），指南未提及——未提及不代表 API 不存在' }
-  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT) return { verdict: 'no-record', text: `宿主全范围索引零命中${he.filesScanned ? `（${he.filesScanned} 个文件）` : ''}，指南也未提及——零命中只说明这些文件里没有该标识符，不是「API 不存在」的证据` }
-  return { verdict: 'unknown', text: '双源都未能取证（无指南根且探不到宿主）——先跑 guide-sync --clone 或 --guide 指定指南根' }
+  // 指南侧没读到时，宿主侧结论照给，但不能说「指南未提及」——那是没核查，不是核查后没记录。
+  const unavailable = guide.state !== GUIDE_STATE.LOADED
+  const tail = unavailable
+    ? `${GUIDE_UNAVAILABLE_TEXT[guide.state] || '指南侧没取证'}${guide.error ? `（${guide.error}）` : ''}——这一路没核查，别把「指南没提」当结论；先跑 guide-sync --clone 或 --guide 指定指南根`
+    : null
+  if (he?.status === 'present') return unavailable
+    ? { verdict: 'host-present-guide-unavailable', text: `宿主里有这个包；${tail}` }
+    : { verdict: 'host-present-no-guide-record', text: '宿主里有这个包，指南走廊未提及——升级窗口扫一遍 code-scan 更稳' }
+  if (he?.status === 'absent') return unavailable
+    ? { verdict: 'host-absent-guide-unavailable', text: `宿主里没有这个包；${tail}` }
+    : { verdict: 'host-absent-no-guide-record', text: '宿主里没有这个包，指南也未提及——本来就不存在，或名字拼写有误' }
+  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_PRESENT) return unavailable
+    ? { verdict: 'text-present-guide-unavailable', text: `宿主源码有该词（弱证据）；${tail}` }
+    : { verdict: 'text-present-no-guide-record', text: '宿主源码有该词（弱证据），指南未提及——未提及不代表 API 不存在' }
+  if (he?.status === SYMBOL_TEXT_PRESENCE.TEXT_ABSENT) return unavailable
+    ? { verdict: 'no-record-guide-unavailable', text: `宿主全范围索引零命中${he.filesScanned ? `（${he.filesScanned} 个文件）` : ''}；${tail}` }
+    : { verdict: 'no-record', text: `宿主全范围索引零命中${he.filesScanned ? `（${he.filesScanned} 个文件）` : ''}，指南也未提及——零命中只说明这些文件里没有该标识符，不是「API 不存在」的证据` }
+  return { verdict: 'unknown', text: `双源都未能取证（${unavailable ? (GUIDE_UNAVAILABLE_TEXT[guide.state] || '指南侧没取证') : '无指南根'}，宿主侧也探不到）——先跑 guide-sync --clone 或 --guide 指定指南根` }
 }
 
-export function querySeams(query, { guideRoot = undefined, hostInfo = undefined, persistIndex = false } = {}) {
+export function querySeams(query, { guideRoot = undefined, guideRootInfo = null, hostInfo = undefined, persistIndex = false } = {}) {
   if (!query || typeof query !== 'string') throw new Error('需要查询词：包名或 API 符号')
-  const loaded = guideRoot ? listGuideVersions(guideRoot).flatMap((v) => loadGuides(guideRoot, v)) : []
+  const root = guideRootInfo ? guideRootInfo.root : (guideRoot ?? null)
+  const source = guideRootInfo?.source || (root ? 'explicit' : 'none')
+  let loaded = [], guideState = guideRootInfo?.state || GUIDE_STATE.NO_ROOT, guideError = guideRootInfo?.reason || null
+  if (root) {
+    try {
+      loaded = listGuideVersions(root).flatMap((v) => loadGuides(root, v))
+      guideState = loaded.length ? GUIDE_STATE.LOADED : GUIDE_STATE.EMPTY
+      guideError = null
+    } catch (err) { guideState = GUIDE_STATE.UNREADABLE; guideError = String(err?.message || err) }
+  }
   const guideEvidence = searchGuideEvidence(loaded, query)
-  const docsRoot = findDocsRoot(guideRoot)
+  const docsRoot = findDocsRoot(root)
   let seamHit = null, eventHit = null
   if (docsRoot) {
     const sp = ['capability-seams.zh.md', 'capability-seams.md'].map((f) => path.join(docsRoot, f)).find((f) => fs.existsSync(f))
@@ -144,11 +177,12 @@ export function querySeams(query, { guideRoot = undefined, hostInfo = undefined,
   const hostEvidence = !resolvedHost ? { kind: isPkg ? 'package' : 'symbol', status: SYMBOL_TEXT_PRESENCE.UNKNOWN, checkedWhere: null }
     : isPkg ? { kind: 'package', ...packageOnHost(packageBase(query.includes('/') ? query : /^dsh-/.test(query) ? `@deepseek-ai/${query}` : query), resolvedHost) }
     : checkSymbolOnHost(query, resolvedHost, { persist: persistIndex })
+  const guide = { state: guideState, error: guideError, versions: loaded.length }
   return {
-    query, guideRoot: guideRoot ? { root: guideRoot, source: 'explicit' } : { root: null, source: 'none' },
-    guideEvidence, seamCatalogHit: seamHit, eventCatalogHit: eventHit,
+    query, guideRoot: root ? { root, source } : { root: null, source }, guide,
+    guideEvidence, docsRoot, seamCatalogHit: seamHit, eventCatalogHit: eventHit,
     host: resolvedHost ? { version: resolvedHost.version, source: resolvedHost.source } : null,
-    hostEvidence, conclusion: synthesize(query, guideEvidence, hostEvidence, seamHit, eventHit),
+    hostEvidence, conclusion: synthesize(query, guideEvidence, hostEvidence, seamHit, eventHit, guide),
   }
 }
 
@@ -197,12 +231,13 @@ if (isMainEntry(import.meta.url)) {
   const rootInfo = flags.guide ? { root: flags.guide, source: '--guide' } : resolveGuideRoot({ hostVersion: flags.host || installedHost?.version || null })
   // --host 只决定指南版本选择；宿主物理实测始终查本机（或 DSH_HOST_PATH 指向的宿主）。
   // 显式目标与本机版本不一致时如实披露边界，不让人误以为查的是目标宿主。
-  const report = querySeams(flags.query, { guideRoot: rootInfo.root, hostInfo: installedHost, persistIndex: true })
-  report.guideRoot = { ...rootInfo, versions: rootInfo.root ? listGuideVersions(rootInfo.root).length : 0 }
+  const report = querySeams(flags.query, { guideRootInfo: rootInfo, hostInfo: installedHost, persistIndex: true })
+  report.guideRoot = { ...rootInfo, versions: report.guide.versions }
   if (flags.host) report.requestedHost = flags.host
   if (flags.host && installedHost?.version && normVer(flags.host) !== normVer(installedHost.version)) {
     report.hostCaveat = `--host ${flags.host} 仅用于指南版本选择；宿主实测按本机安装的 ${installedHost.version}（如需实测其他宿主，用 DSH_HOST_PATH 指向它）`
   }
   printJson(report)
-  process.stderr.write(`\n接缝: ${flags.query} | 宿主: ${report.hostEvidence.status}${report.hostCaveat ? `（${report.hostCaveat}）` : ''} | 结论: ${report.conclusion.text}\n`)
+  const guideNote = report.guide.state === GUIDE_STATE.LOADED ? '' : ` | 指南侧: ${report.guide.state}${report.guide.error ? `（${report.guide.error}）` : ''}`
+  process.stderr.write(`\n接缝: ${flags.query} | 宿主: ${report.hostEvidence.status}${report.hostCaveat ? `（${report.hostCaveat}）` : ''}${guideNote} | 结论: ${report.conclusion.text}\n`)
 }

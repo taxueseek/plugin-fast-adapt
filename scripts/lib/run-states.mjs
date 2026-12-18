@@ -9,6 +9,8 @@ export const HEALTH_STATUS = Object.freeze({ HEALTHY: 'healthy', WARNING: 'warni
 export const PKG_PROBE_STATUS = Object.freeze({ OK: 'ok', MISSING: 'missing', CORRUPT: 'corrupt' })
 export const HOST_PRESENCE = Object.freeze({ PRESENT: 'present', ABSENT: 'absent', UNKNOWN: 'unknown' })
 export const SYMBOL_TEXT_PRESENCE = Object.freeze({ TEXT_PRESENT: 'text-present', TEXT_ABSENT: 'text-absent', UNKNOWN: 'unknown' })
+// 接缝查询的指南侧四态：只有 LOADED 才配说「指南未提及」，其余三态都是没核查。
+export const GUIDE_STATE = Object.freeze({ LOADED: 'loaded', EMPTY: 'empty', NO_ROOT: 'no-root', UNREADABLE: 'unreadable' })
 export const CHECK_VERDICT = Object.freeze({ PASS: 'pass', FAIL: 'fail', SKIP: 'skip', UNKNOWN: 'unknown', WARN: 'warn' })
 export const GHOST_HOST_VERDICT = Object.freeze({ OK: 'ok', STALE: 'stale', NO_RUNNING_HOST: 'no-running-host', UNKNOWN: 'unknown' })
 export const ACTIVATION_VERDICT = Object.freeze({ OK: 'OK', WARN: 'WARN', ERROR: 'ERROR', NOT_APPLICABLE: 'N/A' })
@@ -35,7 +37,7 @@ export const ALL_VERDICTS = Object.freeze([
 export const ALL_STATUSES = Object.freeze([
   ...new Set([
     STAGE_STATUS, TYPECHECK_STATUS, SMOKE_STATUS, REAL_SMOKE_STATUS, BUILD_STATUS,
-    LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, HOST_PRESENCE, CHECK_VERDICT, SYMBOL_TEXT_PRESENCE,
+    LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, HOST_PRESENCE, CHECK_VERDICT, SYMBOL_TEXT_PRESENCE, GUIDE_STATE,
   ].flatMap(Object.values)),
 ])
 

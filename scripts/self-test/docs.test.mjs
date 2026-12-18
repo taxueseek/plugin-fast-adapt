@@ -148,14 +148,14 @@ test('状态词表：状态字面量只从 lib/run-states.mjs 取（单一真源
   const {
     STAGE_STATUS, TYPECHECK_STATUS, SMOKE_STATUS, REAL_SMOKE_STATUS,
     BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS,
-    HOST_PRESENCE, CHECK_VERDICT, SYMBOL_TEXT_PRESENCE, ALL_STATUSES,
+    HOST_PRESENCE, CHECK_VERDICT, SYMBOL_TEXT_PRESENCE, ALL_STATUSES, GUIDE_STATE,
     GHOST_HOST_VERDICT, ACTIVATION_VERDICT, LOG_DOCTOR_VERDICT,
     CORRELATE_VERDICT, VERSION_VERDICT, ALL_VERDICTS,
   } = await import('../lib/run-states.mjs')
 
   // 1. 词表本身自洽：不同词表之间的值可以同名（ok/skipped/error 是多阶段共用的），
   //    但同一张表内不允许两个键指向同一个值（那才是真的重复定义）。
-  const vocab = { STAGE_STATUS, TYPECHECK_STATUS, SMOKE_STATUS, REAL_SMOKE_STATUS, BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, HOST_PRESENCE, CHECK_VERDICT, SYMBOL_TEXT_PRESENCE }
+  const vocab = { STAGE_STATUS, TYPECHECK_STATUS, SMOKE_STATUS, REAL_SMOKE_STATUS, BUILD_STATUS, LIFECYCLE_STATE, HEALTH_STATUS, PKG_PROBE_STATUS, HOST_PRESENCE, CHECK_VERDICT, SYMBOL_TEXT_PRESENCE, GUIDE_STATE }
   const verdictVocab = { GHOST_HOST_VERDICT, ACTIVATION_VERDICT, LOG_DOCTOR_VERDICT, CORRELATE_VERDICT, VERSION_VERDICT }
   for (const [name, table] of Object.entries({ ...vocab, ...verdictVocab })) {
     const values = Object.values(table)
@@ -176,6 +176,7 @@ test('状态词表：状态字面量只从 lib/run-states.mjs 取（单一真源
   assert.deepStrictEqual([...Object.values(HOST_PRESENCE)].sort(), ['absent', 'present', 'unknown'])
   assert.deepStrictEqual([...Object.values(CHECK_VERDICT)].sort(), ['fail', 'pass', 'skip', 'unknown', 'warn'])
   assert.deepStrictEqual([...Object.values(SYMBOL_TEXT_PRESENCE)].sort(), ['text-absent', 'text-present', 'unknown'])
+  assert.deepStrictEqual([...Object.values(GUIDE_STATE)].sort(), ['empty', 'loaded', 'no-root', 'unreadable'])
   // 并集是所有表的去重新增集合，与逐张表自洽互为校验
   const union = [...new Set(Object.values(vocab).flatMap((t) => Object.values(t)))].sort()
   assert.deepStrictEqual([...ALL_STATUSES].sort(), union, 'ALL_STATUSES 与各表并集不一致')
