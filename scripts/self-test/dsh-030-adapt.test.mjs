@@ -390,6 +390,23 @@ test('env-doctor：probeCuaReadiness 按平台、宿主版本与配置准确判�
 
   const needEnable = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.2' }, profiles: ['web'], platform: 'darwin', release: '24.3.0' })
   assert.strictEqual(needEnable.verdict, 'needs-enable')
+  assert.strictEqual(needEnable.cuaDefaultEnabled, false)
+
+  const rc3Default = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.3' }, profiles: ['web'], platform: 'darwin', release: '24.3.0' })
+  assert.strictEqual(rc3Default.cuaDefaultEnabled, true)
+  assert.strictEqual(rc3Default.verdict, 'ready', 'DSH 0.3.0-rc.3 起 CUA 插件默认启用，未显式配置也应就绪')
+
+  const rc3DisabledPatch = path.join(mkTmp('cua-disabled'), 'cordis.patch.yml')
+  fs.writeFileSync(rc3DisabledPatch, '- id: ui-cua\n  name: "@deepseek-ai/dsh-cua"\n  config:\n    enabled: false\n')
+  const rc3Disabled = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.3' }, profiles: ['web'], installedPlugins: [{ patchFile: rc3DisabledPatch }], platform: 'darwin', release: '24.3.0' })
+  assert.strictEqual(rc3Disabled.uiCuaDisabled, true)
+  assert.strictEqual(rc3Disabled.verdict, 'needs-enable', '显式 enabled: false 应覆盖 rc.3 默认启用')
+
+  const rc2EnabledPatch = path.join(mkTmp('cua-enabled'), 'cordis.patch.yml')
+  fs.writeFileSync(rc2EnabledPatch, '- id: ui-cua\n  name: "@deepseek-ai/dsh-cua"\n  config:\n    enabled: true\n')
+  const rc2Enabled = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.2' }, profiles: ['web'], installedPlugins: [{ patchFile: rc2EnabledPatch }], platform: 'darwin', release: '24.3.0' })
+  assert.strictEqual(rc2Enabled.uiCuaEnabled, true)
+  assert.strictEqual(rc2Enabled.verdict, 'ready', 'rc.2 需显式开启 ui-cua 或使用 cua-mcp profile')
 
   const needUpgrade = probeCuaReadiness({ globalDsh: { version: '0.3.0-rc.1' }, profiles: ['cua-mcp'], platform: 'darwin', release: '24.3.0' })
   assert.strictEqual(needUpgrade.verdict, 'needs-upgrade')

@@ -378,23 +378,41 @@ function readRunningDshProcesses() {
   return running
 }
 
+// 从各 profile 的 cordis.patch.yml 里读取 ui-cua 条目的显式开关。
+// DSH 0.3.0-rc.3 起 @deepseek-ai/dsh-cua 的 Config.enabled 默认值由 false 改为 true，
+// 所以既要识别显式开启，也要识别显式关闭；按条目切块，避免跨插件误匹配。
+function detectUiCuaSwitch(installedPlugins = []) {
+  let enabled = false, disabled = false
+  for (const { patchFile } of installedPlugins) {
+    let text = ''
+    try { text = patchFile && fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : '' } catch { continue }
+    if (!/ui-cua|@deepseek-ai\/dsh-cua/.test(text)) continue
+    for (const block of text.split(/(?=^\s*-\s)/m)) {
+      if (!/^\s*-\s/.test(block)) continue
+      const live = block.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+      if (!/(?:id:\s*['"]?ui-cua['"]?|name:\s*['"]?@deepseek-ai\/dsh-cua['"]?)/.test(live)) continue
+      if (/^\s*(?:enabled:\s*false|disabled:\s*true)\b/m.test(live)) disabled = true
+      else if (/^\s*enabled:\s*true\b/m.test(live)) enabled = true
+    }
+  }
+  return { enabled, disabled }
+}
+
 export function probeCuaReadiness({ globalDsh = null, desktopApp = null, profiles = [], installedPlugins = [], overlayFindings = [], platform = process.platform, release = os.release() } = {}) {
   const isWsl = platform === 'linux' && /microsoft/i.test(release)
   const macMajor = platform === 'darwin' ? Number(String(release).split('.')[0]) : 0
   const supportedOs = (platform === 'darwin' && macMajor >= 23) || (platform === 'win32' && process.arch === 'x64')
   const effectiveHost = globalDsh?.version || desktopApp?.hostVersion || null
   const hostReady = Boolean(effectiveHost && compareVersions(effectiveHost, '0.3.0-rc.2') >= 0)
+  const cuaDefaultEnabled = Boolean(effectiveHost && compareVersions(effectiveHost, '0.3.0-rc.3') >= 0)
   const cuaMcpProfile = profiles.includes('cua-mcp')
-  const uiCuaEnabled = installedPlugins.some(({ patchFile }) => {
-    try {
-      const txt = patchFile && fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : ''
-      return /ui-cua[\s\S]{0,160}enabled:\s*true/.test(txt)
-    } catch { return false }
-  })
+  const uiCua = detectUiCuaSwitch(installedPlugins)
+  const uiCuaEnabled = uiCua.enabled, uiCuaDisabled = uiCua.disabled
   const retiredBundleResidual = overlayFindings.some((f) => RETIRED_PACKAGES.has(f.package) && f.package.endsWith('-cua-bundle'))
-  const verdict = !supportedOs ? 'unsupported-os' : !hostReady ? 'needs-upgrade' : (uiCuaEnabled || cuaMcpProfile) ? 'ready' : 'needs-enable'
+  const cuaActive = cuaMcpProfile || uiCuaEnabled || (cuaDefaultEnabled && !uiCuaDisabled)
+  const verdict = !supportedOs ? 'unsupported-os' : !hostReady ? 'needs-upgrade' : cuaActive ? 'ready' : 'needs-enable'
   return {
-    supportedOs, isWsl, hostReady, effectiveHost, uiCuaEnabled, cuaMcpProfile, retiredBundleResidual, verdict,
+    supportedOs, isWsl, hostReady, cuaDefaultEnabled, effectiveHost, uiCuaEnabled, uiCuaDisabled, cuaMcpProfile, retiredBundleResidual, verdict,
     mcpCommand: 'dsh --profile cua-mcp',
     consentEnv: 'DSH_CUA_CONSENT=elicit',
   }
