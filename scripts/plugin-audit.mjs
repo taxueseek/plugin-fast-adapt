@@ -204,6 +204,10 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
   for (const entry of snap.entries) {
     const { rel, normRel, source, bundled } = entry
     const isClientFile = /(?:^|[\\/])(?:client|web|ui)(?:[\\/]|\.|$)|\.client\.[jt]sx?$|\.tsx$/i.test(rel)
+    // .d.ts 整体只参与类型检查、不产生运行时代码；其中不带 import type 关键字的值形态导入
+    // 同样是编译期引用（2026-12-18 dsh-llm-fallbacks/dist/gateway.d.ts 误报实录）。
+    const isTypeDeclaration = /\.d\.ts$/i.test(rel)
+    const isRuntimeImport = (i) => i.kind !== 'type' && !isTypeDeclaration
     const standaloneCli = isStandaloneCliFile(normRel, source, scriptRoles)
     const scanned = entry.scanAudit()
     if (!bundled) sourceFiles.push({ file: normRel, source, lexical: scanned._lexical, standaloneCli })
@@ -240,7 +244,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
       deduct('performance', 70, 5)
     }
 
-    const risky = [...importSources].filter((s) => (RISKY_IMPORTS.has(s) || RISKY_IMPORTS.has(packageBase(s))) && scanned.imports.some((i) => i.source === s && i.kind !== 'type'))
+    const risky = [...importSources].filter((s) => (RISKY_IMPORTS.has(s) || RISKY_IMPORTS.has(packageBase(s))) && scanned.imports.some((i) => i.source === s && isRuntimeImport(i)))
     const riskyType = [...importSources].filter((s) => (RISKY_IMPORTS.has(s) || RISKY_IMPORTS.has(packageBase(s))) && !risky.includes(s))
     if (risky.length) {
       add('resilience', 'HIGH', rel, `强 import 已移除或非核心宿主包 (${risky.join(', ')})`, '改用 ctx.get("<service>") 弱依赖探测，服务不存在时静默降级。')
@@ -252,7 +256,7 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
     if (hostInfoResolved?.location) {
       for (const rawPkg of [...importSources].filter((s) => {
         const b = packageBase(s)
-        return !CLIENT_PLATFORM_MODULES.has(b) && !(isClientFile && clientExternals.has(b)) && b.startsWith('@deepseek-ai/') && b !== '@deepseek-ai/dsh' && !RISKY_IMPORTS.has(b) && b !== pkg.name && scanned.imports.some((i) => i.source === s && i.kind !== 'type')
+        return !CLIENT_PLATFORM_MODULES.has(b) && !(isClientFile && clientExternals.has(b)) && b.startsWith('@deepseek-ai/') && b !== '@deepseek-ai/dsh' && !RISKY_IMPORTS.has(b) && b !== pkg.name && scanned.imports.some((i) => i.source === s && isRuntimeImport(i))
       })) {
         const base = packageBase(rawPkg)
         const check = hostInfoResolved.asarPackages

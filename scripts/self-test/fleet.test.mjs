@@ -526,6 +526,41 @@ test('fleet：审计器自身异常不伪装成插件 CRITICAL、不写持久缓
   assert.strictEqual(writes.length, 0, '异常审计结果不得写入持久缓存，避免工具修复后仍吃旧结论')
 })
 
+test('回归：.d.ts 声明文件里的值形态导入按编译期引用处理，不报运行时 HIGH（2026-12-18 实录）', () => {
+  const dir = tmpPluginDir('dts-type-imports')
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'dts-import-demo', version: '1.0.0', main: 'index.js', dsh: {} }))
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export function apply() {}')
+  fs.mkdirSync(path.join(dir, 'dist'), { recursive: true })
+  // 没有 import type 关键字：旧词法只按关键字分类，会把它当运行时强依赖扣 HIGH。
+  fs.writeFileSync(
+    path.join(dir, 'dist', 'gateway.d.ts'),
+    "import SettingsForms, { type SettingsNamespace } from '@deepseek-ai/dsh-settings'\n"
+      + "import { MissingType } from '@deepseek-ai/dsh-not-physically-present'\n"
+      + 'export declare function gateway(): SettingsForms\n',
+  )
+  const hostLocation = tmpPluginDir('dts-host')
+  fs.mkdirSync(path.join(hostLocation, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true })
+  fs.writeFileSync(path.join(hostLocation, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }))
+
+  const report = auditPlugin(dir, { hostInfo: { location: hostLocation, version: '0.3.0-rc.4' } })
+  const highTitles = report.findings.filter((f) => f.severity === 'HIGH').map((f) => f.title)
+  assert.ok(!highTitles.some((t) => t.includes('dsh-settings')), `声明文件不应报运行时移除包 HIGH：${JSON.stringify(highTitles)}`)
+  assert.ok(!highTitles.some((t) => t.includes('dsh-not-physically-present')), `声明文件不应报物理缺包 HIGH：${JSON.stringify(highTitles)}`)
+  assert.ok(
+    report.findings.some((f) => f.severity === 'INFO' && f.title.includes('dsh-settings')),
+    '移除包的类型引用仍应给 INFO，提示 tsc 跟进，而不是直接消失',
+  )
+
+  // 同名导入出现在真实运行时 .js 里时 HIGH 必须照报，防止把类型豁免扩大成漏报。
+  // 夹具没有 src/，存在 dist/ 时扫描根就是 dist/，运行时文件要放在同一扫描根内。
+  fs.writeFileSync(path.join(dir, 'dist', 'runtime.js'), "import SettingsForms from '@deepseek-ai/dsh-settings'\nexport function apply() { return SettingsForms }\n")
+  const runtimeReport = auditPlugin(dir, { hostInfo: { location: hostLocation, version: '0.3.0-rc.4' } })
+  assert.ok(
+    runtimeReport.findings.some((f) => f.severity === 'HIGH' && f.title.includes('dsh-settings')),
+    '运行时文件中的强 import 不能被 .d.ts 豁免连带放过',
+  )
+})
+
 test('回归：guide-sync fetchNpmMetadata 默认路径不抛 ReferenceError；seams 同版 tag 与分支并存时分支优先', async () => {
   const { fetchNpmMetadata } = await import('../guide-sync.mjs')
   const { resolveGuideRoot } = await import('../seams.mjs')
