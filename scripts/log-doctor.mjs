@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { printJson } from './lib/scanner.mjs'
-import { DEFAULT_CRASH_DIR, CRASH_REPORT_NAME, listCrashReports, parseCrashReport } from './lib/desktop-app.mjs'
+import { DEFAULT_CRASH_DIR, CRASH_REPORT_NAME, listCrashReports, readCrashDir, parseCrashReport } from './lib/desktop-app.mjs'
 import { LOG_DOCTOR_VERDICT } from './lib/run-states.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { parseCliFlags } from './lib/usage.mjs'
@@ -231,6 +231,7 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
   }
 
   const crashReports = []
+  const { error: crashDirError } = readCrashDir(crashDir)
   for (const r of listCrashReports(crashDir, { limit })) {
     let text = ''
     try { text = fs.readFileSync(r.path, 'utf8') } catch { continue }
@@ -246,14 +247,14 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
     .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id))
   const HOST_FAILURE_SIGNALS = ['port-in-use', 'undeclared-inject', 'inactive-required-service', 'incompatible-bundle', 'entry-not-activate', 'package-subpath-not-exported']
   // 有证据先按证据判；一条证据都没有时，「读不到日志」与「日志里没有东西」都算 unknown，
-  // 只有真的读到日志且里面没有信号才是 clean。
+  // 只有真的读到日志且里面没有信号才是 clean。崩溃报告目录读不到（不是不存在）同样算 unknown。
   const verdict = (crashReports.length > 0 || signalSummary.some((r) => HOST_FAILURE_SIGNALS.includes(r.id))) ? LOG_DOCTOR_VERDICT.HOST_FAILURE
     : signalSummary.length ? LOG_DOCTOR_VERDICT.WARNINGS
-    : (dirError || !allFiles.length) ? LOG_DOCTOR_VERDICT.UNKNOWN
+    : (dirError || crashDirError || !allFiles.length) ? LOG_DOCTOR_VERDICT.UNKNOWN
     : LOG_DOCTOR_VERDICT.CLEAN
   return {
     logsDir, scanned: files.length, available: allFiles.length, truncated: allFiles.length > files.length, dirError,
-    runs, crashDir, crashReports, signalSummary, verdict,
+    runs, crashDir, crashDirError, crashReports, signalSummary, verdict,
   }
 }
 
@@ -300,7 +301,7 @@ if (isMainEntry(import.meta.url)) {
       process.stderr.write(`  ${e.id} ← ${e.package}${repeat}\n    ${e.error}\n`)
     }
   }
-  process.stderr.write(`\n桌面 APP 崩溃报告: ${report.crashReports.length} 份（${report.crashDir}）\n`)
+  process.stderr.write(`\n桌面 APP 崩溃报告: ${report.crashReports.length} 份（${report.crashDir}）${report.crashDirError ? `——目录读不到（${report.crashDirError}），崩溃报告这一路没核查` : ''}\n`)
   for (const c of report.crashReports) {
     process.stderr.write(`\n[${c.file}] ${c.time ?? '?'} 来源 ${c.source ?? '?'} 阶段 ${c.phase ?? '?'}（${c.app ?? '?'}）\n`)
     process.stderr.write(`  ${(c.hostDiagnostic ?? c.errorText).split('\n')[0]}\n`)

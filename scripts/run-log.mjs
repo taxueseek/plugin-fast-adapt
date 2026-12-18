@@ -34,7 +34,7 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
     const clean = run.phases?.scan === STAGE_STATUS.OK && !(run.criticalOrHigh > 0)
     const unknown = run.phases?.scan !== STAGE_STATUS.OK
     const stale = hits.length > 0 && Number.isFinite(runMs) && hits.every((h) => h.mtimeMs > 0 && h.mtimeMs < runMs)
-    const hostLogUnavailable = Boolean(diag.dirError) || !diag.available
+    const hostLogUnavailable = Boolean(diag.dirError) || Boolean(diag.crashDirError) || !diag.available
     const verdict = hostLogUnavailable ? CORRELATE_VERDICT.HOST_LOG_UNKNOWN
       : !hits.length ? (unknown ? CORRELATE_VERDICT.HOST_LOG_CLEAN_SCAN_UNKNOWN : CORRELATE_VERDICT.HOST_LOG_CLEAN)
       : clean ? (stale ? CORRELATE_VERDICT.HOST_LOG_STALE : CORRELATE_VERDICT.LOG_HIT_SCAN_CLEAN) : CORRELATE_VERDICT.LOG_HIT_SCAN_HIT
@@ -44,7 +44,7 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
       hostLogHits: hits, verdict, advice: ADVICE[verdict],
     }
   })
-  return { logsDir, runsConsidered: runs.length, plugins, host: { verdict: diag.verdict, signalSummary: diag.signalSummary, available: diag.available, scanned: diag.scanned, truncated: diag.truncated, dirError: diag.dirError } }
+  return { logsDir, runsConsidered: runs.length, plugins, host: { verdict: diag.verdict, signalSummary: diag.signalSummary, available: diag.available, scanned: diag.scanned, truncated: diag.truncated, dirError: diag.dirError, crashDirError: diag.crashDirError ?? null } }
 }
 
 export function printDoctorText(report) {

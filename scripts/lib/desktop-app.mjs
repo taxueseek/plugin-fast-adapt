@@ -140,9 +140,14 @@ export function probeDesktopApp({ appPath = DEFAULT_APP_PATH } = {}) {
   }
 }
 
+/** 读崩溃报告目录。目录不存在是常态（没崩过），其余失败才算「读不到」。 */
+export function readCrashDir(crashDir = DEFAULT_CRASH_DIR) {
+  try { return { names: fs.readdirSync(crashDir), error: null } }
+  catch (err) { return { names: [], error: err?.code === 'ENOENT' ? null : (err?.code || String(err?.message || err)) } }
+}
+
 export function listCrashReports(crashDir = DEFAULT_CRASH_DIR, { limit = 5 } = {}) {
-  let names = []
-  try { names = fs.readdirSync(crashDir) } catch { return [] }
+  const { names } = readCrashDir(crashDir)
   const files = names.filter((n) => CRASH_REPORT_NAME.test(n)).sort().reverse()
   return (limit ? files.slice(0, limit) : files).map((file) => ({ file, path: path.join(crashDir, file) }))
 }

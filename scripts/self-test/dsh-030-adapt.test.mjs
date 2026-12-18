@@ -689,3 +689,19 @@ test('run-log doctor：宿主日志读不到 → 插件结论 host-log-unknown�
     else process.env.DSH_PFA_RUNS_DIR = prevRuns
   }
 })
+
+test('log-doctor：崩溃报告目录读不到（不是不存在）→ unknown 并带 crashDirError，不给 clean', () => {
+  const dir = mkTmp('crashdir-logs')
+  for (let i = 0; i < 2; i++) fs.writeFileSync(path.join(dir, `dsh-web-${i}.log`), 'dsh web: http://127.0.0.1:3080/\n')
+  // 崩溃目录位置放一个普通文件：readdir 抛 ENOTDIR，确定性复现「读不到」且不依赖权限
+  const notADir = path.join(mkTmp('crashdir-notdir'), 'crash-is-a-file')
+  fs.writeFileSync(notADir, 'x')
+  const broken = diagnoseLogs({ logsDir: dir, crashDir: notADir })
+  assert.strictEqual(broken.crashDirError, 'ENOTDIR', '读不到要如实披露原因')
+  assert.strictEqual(broken.verdict, LOG_DOCTOR_VERDICT.UNKNOWN, '崩溃报告这一路没核查，不能判 clean')
+
+  // 对照：崩溃目录不存在是常态（没崩过），不影响 clean
+  const ok = diagnoseLogs({ logsDir: dir, crashDir: path.join(dir, 'no-crash') })
+  assert.strictEqual(ok.crashDirError, null, '目录不存在不算读不到')
+  assert.strictEqual(ok.verdict, LOG_DOCTOR_VERDICT.CLEAN)
+})
