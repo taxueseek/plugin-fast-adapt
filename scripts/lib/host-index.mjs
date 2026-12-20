@@ -20,18 +20,21 @@ import { SYMBOL_TEXT_PRESENCE } from './run-states.mjs'
 
 export const INDEX_EXTENSIONS = Object.freeze(['.js', '.mjs', '.cjs', '.ts', '.json'])
 export const MAX_FILE_BYTES = 2 * 1024 * 1024
-/** 每个符号最多留几个命中文件——计数用 n 保全，证据用前 KEEP_FILES 个。 */
+/** 每个符号最多展示几条证据。索引本身存完整命中列表（s4 起），这里只约束证据条数。 */
 export const KEEP_FILES = 8
 const EVIDENCE_FILES = 5
 const SAMPLE_PER_BUCKET = 50
 const TOKEN = /[A-Za-z_$][A-Za-z0-9_$]+/g
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]+$/
+/** 段交集的候选上限：超过它说明交集没起收窄作用，退回全扫（判据不变，只是慢）。 */
+const NARROW_MAX = 2000
 
 export const isIdentifierToken = (s) => IDENTIFIER.test(String(s || ''))
 
 /** 索引落盘位置：缓存根下 host-index/v<版本>.json.gz，文件名即用途与失效键。带 schema 后缀：旧索引与新索引形状不同，靠文件名隔开避免按旧指纹复用。
- *  s3：走软链包目录并记录读不到的文件——s2 及更早的索引在这些位置是静默少文件的，不能沿用。 */
-export const INDEX_SCHEMA_SUFFIX = '.s3'
+ *  s3：走软链包目录并记录读不到的文件——s2 及更早的索引在这些位置是静默少文件的，不能沿用。
+ *  s4：命中列表不再截断到 KEEP_FILES，带点符号查询可以求段交集；去重键改目录级真实路径。 */
+export const INDEX_SCHEMA_SUFFIX = '.s4'
 export function indexFilePath(version, env = process.env) {
   return path.join(cacheSubdir('host-index', env), `v${String(version).replace(/^v/, '') || 'unknown'}${INDEX_SCHEMA_SUFFIX}.json.gz`)
 }
@@ -39,6 +42,11 @@ export function indexFilePath(version, env = process.env) {
 /**
  * 列出搜索范围内的索引文件。规则与旧扫描一致，只去掉两处截断：
  * 不限深度、不限文件数。同一绝对路径只算一次——三个搜索根互相包含，不去重会把命中数翻倍。
+ *
+ * 去重键用「目录真实路径 + 文件名」：目录级 realpath 每个目录只求一次，软链目录在 walk 入口
+ * 已被 visitedDirs 拦下，因此同一条软链包挂在两个搜索根下时解析到同一个键。逐文件 realpath
+ * 在 24221 个文件上多花约 300ms（本机实测 513ms → 220ms），而这 300ms 在 ensureHostIndex 的
+ * 指纹校验里每次查询都要付一遍。同目录内两个不同名字不会误并——键里带文件名。
  */
 export function listIndexFiles(roots) {
   const files = []
@@ -54,9 +62,19 @@ export function listIndexFiles(roots) {
     try { real = fs.realpathSync(dir) } catch {}
     if (real && visitedDirs.has(real)) return
     if (real) visitedDirs.add(real)
+    // 目录级去重键：子目录沿父级真实路径传递，省掉逐文件 realpath
+    const dirKey = real || dir
     let entries
     try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch (err) { unreadable.push({ dir: relOf(dir, rootIdx) || '.', error: String(err?.code || err?.message || err) }); return }
     entries.sort((a, b) => a.name.localeCompare(b.name))
+    // 目录里出现软链文件时（pnpm 布局：包文件也是软链）改逐文件求真实路径——同一真实文件的
+    // 两个名字（a.js 与 a-link.js）只有 realpath 认得出是同一份。普通目录没有软链文件，用
+    // 「目录真实路径 + 文件名」的零成本键；同目录内名字不同必然是不同文件。
+    const hasLinkedFile = entries.some((e) => e.isSymbolicLink() && !e.isDirectory())
+    const fileKeyOf = (full, name) => {
+      if (!hasLinkedFile) return path.join(dirKey, name)
+      try { return fs.realpathSync(full) } catch { return path.join(dirKey, name) }
+    }
     for (const e of entries) {
       const full = path.join(dir, e.name)
       let st = null, isDir = e.isDirectory(), isFile = e.isFile()
@@ -74,9 +92,8 @@ export function listIndexFiles(roots) {
       }
       if (!isFile || !INDEX_EXTENSIONS.includes(path.extname(e.name))) continue
       if (!st) { try { st = fs.lstatSync(full) } catch { continue } }
-      // 去重按真实路径：同一条软链挂在两个搜索根下时，解析后的绝对路径不同、真实路径相同
-      let key
-      try { key = fs.realpathSync(full) } catch { continue }
+      // 去重：普通目录零成本键，含软链文件的目录逐文件真实路径
+      const key = fileKeyOf(full, e.name)
       if (seen.has(key)) continue
       seen.add(key)
       const rel = relOf(full, rootIdx)
@@ -117,7 +134,8 @@ export function buildHostIndex(roots, { version = null } = {}) {
     extensions: [...INDEX_EXTENSIONS], maxFileBytes: MAX_FILE_BYTES, skipped, unreadable, unreadableFiles,
     files: files.map((f) => f.file), symbols: {},
   }
-  for (const [name, hits] of symbols) index.symbols[name] = { n: hits.length, f: hits.slice(0, KEEP_FILES) }
+  // f 存完整命中列表：带点符号查询要靠段求交集收窄，截断到 8 条会让交集失去意义（s4 起）
+  for (const [name, hits] of symbols) index.symbols[name] = { n: hits.length, f: hits }
   return index
 }
 
@@ -172,18 +190,44 @@ function firstLineOf(index, i, symbol) {
   return null
 }
 
-/** 非标识符查询（带点、带横线、单字符）索引答不了，退回全范围直扫，不给假阴性。 */
+/** 段交集收窄：带点符号（`ctx.sessions`、`llm/stream`）没有整体索引键，但每段都是索引里的 token。
+ *  返回候选文件下标；null 表示收窄不适用（段太少或太短），调用方退回全扫。 */
+function segmentCandidates(index, symbol) {
+  const parts = symbol.split(/[^A-Za-z0-9_$]+/).filter((p) => isIdentifierToken(p) && p.length >= 3)
+  if (parts.length < 2) return null
+  let cand = null
+  for (const p of parts) {
+    const entry = index.symbols[p]
+    // 某一段在任何文件里都没出现 → 整符号必然零命中
+    if (!entry) return []
+    const set = new Set(entry.f)
+    cand = cand ? cand.filter((i) => set.has(i)) : [...set]
+    if (!cand.length) return []
+  }
+  return cand
+}
+
+/** 非标识符查询（带点、带横线、单字符）。
+ *
+ * 先求段交集把候选压到极小，再只对候选跑整符号正则——交集为空直接判零命中，它等价于「至少一个
+ * 段没在任何文件里出现」，不可能是整符号命中。段太短或交集仍大时退回全范围直扫，判据不变。
+ * mode 恒为 direct-scan：收窄是实现细节，对外输出格式不变。
+ */
 function directScan(index, symbol, evidenceFiles) {
   const re = new RegExp(`\\b${symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`)
   const evidence = []
   let hitFiles = 0
-  for (let i = 0; i < index.files.length; i++) {
+  const cand = segmentCandidates(index, symbol)
+  const narrow = cand && cand.length <= NARROW_MAX ? cand : null
+  const visit = (i) => {
     let text
-    try { text = fs.readFileSync(absOf(index, i), 'utf8') } catch { continue }
-    if (!re.test(text)) continue
+    try { text = fs.readFileSync(absOf(index, i), 'utf8') } catch { return }
+    if (!re.test(text)) return
     hitFiles++
     if (evidence.length < evidenceFiles) evidence.push({ file: index.files[i], abs: absOf(index, i), line: firstLineOf(index, i, symbol) })
   }
+  if (narrow) for (const i of narrow) visit(i)
+  else for (let i = 0; i < index.files.length; i++) visit(i)
   return {
     status: hitFiles > 0 ? SYMBOL_TEXT_PRESENCE.TEXT_PRESENT : SYMBOL_TEXT_PRESENCE.TEXT_ABSENT,
     hitFiles, evidence, mode: 'direct-scan',
