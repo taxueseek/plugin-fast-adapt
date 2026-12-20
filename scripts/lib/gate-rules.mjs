@@ -7,11 +7,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { prepareLexicalView } from './scanner.mjs'
+import { isTestFile } from './standards.mjs'
 
 const KEBAB_RE = /^[a-z]([a-z0-9]*(-[a-z0-9]+)*)?$/
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 const SECRET_FILE_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.json', '.yml', '.yaml'])
 const SECRET_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.pfa-backup'])
+// 夹具与测试目录默认跳过，与 standards.mjs「测试文件不进生产规则」同一口径；需全扫时传 { includeTests: true }。
+const SECRET_TEST_DIRS = new Set(['fixtures', '__fixtures__', '__tests__', '__mocks__', 'test', 'tests', 'self-test'])
 
 // 明文密钥形态：只收「带前缀的高熵串」与「显式密钥赋值」，不收裸长串——
 // 裸长串误报面太大（哈希、测试夹具、文档示例都会中招），本仓已有足够误报前科
@@ -71,21 +74,27 @@ export function checkPluginManifest(pluginRoot) {
 
 // 子目录读不到要报出来：静默跳过的话，密钥恰好放在那个目录里就会得到「零命中」的通过结论
 // （2026-12-18 实测：干净目录加一个 chmod 000 的 creds/，里面放一行 api_key 字面量，门禁给 pass）。
-function walkRelFiles(root, exts) {
+function walkRelFiles(root, exts, { includeTests = false } = {}) {
   const out = [], unreadable = []
+  let skippedTests = 0
   const walk = (dir) => {
     let entries
     try { entries = fs.readdirSync(dir, { withFileTypes: true }) }
     catch (err) { unreadable.push({ dir: path.relative(root, dir).split(path.sep).join('/') || '.', error: String(err?.code || err?.message || err) }); return }
     for (const e of entries) {
       if (SECRET_SKIP_DIRS.has(e.name) || e.name.startsWith('.trash')) continue
+      if (!includeTests && e.isDirectory() && SECRET_TEST_DIRS.has(e.name)) { skippedTests++; continue }
       const full = path.join(dir, e.name)
       if (e.isDirectory()) walk(full)
-      else if (exts.has(path.extname(e.name).toLowerCase())) out.push(path.relative(root, full).split(path.sep).join('/'))
+      else if (exts.has(path.extname(e.name).toLowerCase())) {
+        const rel = path.relative(root, full).split(path.sep).join('/')
+        if (!includeTests && isTestFile(rel)) { skippedTests++; continue }
+        out.push(rel)
+      }
     }
   }
   walk(root)
-  return { files: out.sort(), unreadable }
+  return { files: out.sort(), unreadable, skippedTests }
 }
 
 function entryExportShape(source) {
@@ -191,10 +200,10 @@ export function checkNamingProjection(pluginRoot, pkg) {
 
 /** 门禁三：明文密钥扫描。命中给文件与行号，绝不回显密钥原文（只报形态 id 与长度）。
  *  读不到的目录与文件如实列在 unreadable / unreadableFiles 里，由 checkHardcodedSecrets 判「不完整」。 */
-export function scanHardcodedSecrets(pluginRoot) {
+export function scanHardcodedSecrets(pluginRoot, { includeTests = false } = {}) {
   const hits = []
   let filesScanned = 0
-  const { files, unreadable } = walkRelFiles(pluginRoot, SECRET_FILE_EXTS)
+  const { files, unreadable, skippedTests } = walkRelFiles(pluginRoot, SECRET_FILE_EXTS, { includeTests })
   const unreadableFiles = []
   outer: for (const rel of files) {
     const abs = path.join(pluginRoot, rel)
@@ -226,11 +235,11 @@ export function scanHardcodedSecrets(pluginRoot) {
       }
     }
   }
-  return { hits, filesScanned, unreadable, unreadableFiles }
+  return { hits, filesScanned, skippedTests, unreadable, unreadableFiles }
 }
 
-export function checkHardcodedSecrets(pluginRoot) {
-  const { hits, filesScanned, unreadable, unreadableFiles } = scanHardcodedSecrets(pluginRoot)
+export function checkHardcodedSecrets(pluginRoot, { includeTests = false } = {}) {
+  const { hits, filesScanned, skippedTests, unreadable, unreadableFiles } = scanHardcodedSecrets(pluginRoot, { includeTests })
   // 扫描面有读不到的地方就不能判通过：没扫到不等于没有
   if (unreadable.length || unreadableFiles.length) {
     const where = [...unreadable.map((u) => `${u.dir}/（${u.error}）`), ...unreadableFiles.map((u) => `${u.file}（${u.error}）`)]
@@ -240,7 +249,8 @@ export function checkHardcodedSecrets(pluginRoot) {
       unreadable, unreadableFiles,
     }
   }
-  if (!hits.length) return { gate: 'secrets', pass: true, detail: `密钥扫描零命中（${filesScanned} 个文件）` }
+  const skipNote = skippedTests ? `，跳过测试/夹具 ${skippedTests} 处` : ''
+  if (!hits.length) return { gate: 'secrets', pass: true, detail: `密钥扫描零命中（${filesScanned} 个文件${skipNote}）` }
   const first = hits[0]
   return {
     gate: 'secrets',

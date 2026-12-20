@@ -20,8 +20,8 @@ node scripts/run.mjs <插件目录> [--compact] [--target <版本>] [--from <版
 任何「这个包 / 这个 API 还在不在」「升到 X 会不会炸」的问题，先跑一次接缝查询再动手：
 
 ```sh
-node scripts/seams.mjs <包名或符号>                 # 指南 × 接缝表 × 宿主索引三源结论
-node scripts/seams.mjs --diff <旧版本> <新版本>     # 两个版本的符号增删与命中面变化
+node scripts/seams.mjs <包名或符号> [--verify-index]   # 指南 × 接缝表 × 宿主索引三源结论（快速 rootStamp 命中，--verify-index 强制全量重校）
+node scripts/seams.mjs --diff <旧版本> <新版本>        # 两个版本的符号增删与命中面变化
 ```
 
 - 宿主侧查的是按版本留存的符号索引：命中给文件与行号证据（`hostEvidence.evidence`），每条带 `abs` 绝对路径可直接打开；`file` 是「搜索根序号/相对路径」的内部编码（如 `0/node_modules/…`），根序号对应 `checkedWhere` 列出的顺序。同时披露扫描规模（`filesScanned`）、超过大小上限的跳过数（`index.skippedFiles`），以及读不到的子目录数与文件数（`unreadableDirs`、`unreadableFiles`，有它们时零命中只说明已扫范围内没有）。换宿主版本重建一次，之后查询毫秒级。

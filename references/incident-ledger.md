@@ -105,15 +105,20 @@
 - **密钥门四处**。带前缀的密钥名（`app_secret`、`db_password`、`jwt_secret`、`authToken`）与 JSON 带引号的键全漏；`your-api-key-here`、`placeholder` 被当密钥；一个字面量记两条；子目录读不到照给通过。判据见第九节第 8 条。回归=`gate-rules.test.mjs`「带前缀的密钥名与带引号的键」「占位值不是密钥」「子目录读不到时判不完整」。修去重时判断方向写反，是本轮新加的用例自己抓出来的。
 - **符号索引不跟软链**。包目录是软链时整个包从索引里消失，符号报不存在（pnpm 布局会中招；本机宿主是 npm 安装未触发，探针复现）。判据见第九节第 9 条。回归=`host-index.test.mjs`「索引走软链」「证据带绝对路径」「seams 宿主侧证据带绝对路径」。
 
+## 2026-12-20 方案二实测收口与索引提速（回归用例在 scripts/self-test/ 各小节）
+
+- **`host-index` s4 体积与反序列化反向退化**：s4 存全量 posting 导致高频词（高达 17,832 文件）把单版本索引撑大 2.82 倍（2.89 MB → 8.16 MB gzip），单符号查询仍需 538ms；且旧 schema 索引与 `fleet-audit-v1..v4.json` 从不回收。修法=升 s5 仅对 `<= NARROW_MAX`（2000）存完整列表、高频词留前 `KEEP_FILES` 条并标 `c:1`，`segmentCandidates` 跳过高频段用低频段收窄；新增 `fastRootStamp` 两级快速新鲜度校验（`--verify-index` 可强校）；落盘自动回收同版本旧 schema 索引与旧 `fleet-audit-v*.json`。回归=`host-index.test.mjs` s5 用例。
+- **运行日志追溯缺口与自检环境泄漏**：`writeRunLog` 未读取 `toolStamp()` 传入的 `payload.toolDir`，导致 `fleet`/`audit`/`doctor` 全部日志 `toolCommit: null` 且泄漏顶层 `toolDir`；`self-test.mjs` 未剥离 `DSH_PFA_NO_LOG` 且 4 处 `finally` 直接 `delete DSH_PFA_RUNS_DIR`。修法=`writeRunLog` 优先 `opts.toolDir` 再回退 `payload.toolDir` 并剥离顶层 `toolDir`；自检入口清 `DSH_PFA_NO_LOG`、4 处改回写 `SELF_TEST_RUNS`。回归=`runlog.test.mjs`。
+- **门禁、日志诊断与看板自明性收口**：`gate-rules` 密钥门默认跳过 `fixtures/` 与测试文件（`--include-tests` 可含入）；`log-doctor` 默认过滤非宿主日志（`^(?:startup-|dsh-)`，披露 `skippedNonHost`，`--all-logs` 可全含）；`run-log doctor` 改为按插件去重取最近一次 `run`；`fleet-sweep` 修正拼写字段 `unauded` → `unaudited` 并保序聚合重复 `issues`（`×N`）；`engine.mjs` 紧凑摘要补齐第五维 `规范` 分；`standardsScore` LOW 扣分封顶 20 分；指南后台刷新改为同级临时副本 fetch+reset 后原子替换。
+- **三入口能力对齐**：`cli.mjs` 补齐 `seams`/`gate`/`audit`/`heal` 子命令；原生插件 `lib/index.js` 补齐 `ctx.fastAdapt.seams`/`gate` 服务及 `dsh_fast_adapt_seams`/`dsh_fast_adapt_gate` 工具。
+
 ## 待入库（有事故记录、还没切片）
 
 - 扫描根重复报：`src` 与同级 `client`/`web`/`ui` 一并扫，`lib`/`dist` 是构建产物只在没有源码根时退回，否则同一处命中按两份文件重复报（2026-10-25 实录）。
 - 同名符号撞车：插件里的 `path.resolve()` 与指南里的 `runtime.resolve()`（`references/heuristics.md` 规则 3）。
 - **夹具 mock 宿主树被 .gitignore 吞出库（2026-11-21 第三批，已修）**：全局 `node_modules/` 规则把 subpath-not-exported 夹具的模拟宿主树吞出版本库——磁盘有树本机全绿、CI 检出无树夹具必红，随 0.5.0/0.5.1 发布出去（resolvePackageSubpathOnHost 返回 unknown 被夹具门判红）。判据=`!fixtures/**/node_modules/` 负模式入库+自检「夹具资产全部入库」断言（fixtures/ 下每个磁盘文件必须被 git 追踪）；回归=fixtures.test.mjs 入库断言。
 - **doctor 交叉核对夹具毫秒竞态（2026-11-21 第三批，已修）**：startup 日志夹具写在 cleanRun.time 之前，log-hit-scan-clean 判定实际依赖「写入与取时落在同一整数毫秒」（run.time ISO 截断 floor、mtime 亚毫秒精度，跨毫秒边界则 mtime 早于 runTime 被判 host-log-stale）——同一提交 Windows CI main 绿 tag 红实录 flaky。判据=夹具 utimes 显式封闭到 run.time+1min（语义即「失败是当下的不是历史遗留」）；回归=self-test.mjs doctor 用例。
-- **LOW 累积不封顶（2026-12-19 发现，待拍板）**：`standardsScore` 对 LOW 每条扣 4 分不设上限，入口多出值导出的插件一条 LOW 记一个导出名，`dsh-workbuddy-connect` 六十条、`dsh-pet` 五十一条都把 standards 扣到 0 分——定级写的是 LOW、P2「建议修」，分数却是全维最差，两者自相矛盾。实机六十二个目录里三个受影响（其余 LOW 不影响结论）。是否给 LOW 扣分设上限属评分口径取舍，未擅自改分。
 - **`dshReleases` 的开放式键被当成未覆盖（2026-12-19 发现，未动）**：`dsh-context` 写的是 `"0.2.2-rc.1+": "compatible"`，`compatPatchFor` 只认与目标宿主逐字相等的键，于是建议再补一条 `0.3.0-rc.4`。上游文档快照与宿主实现里都查不到 `dshReleases` 与 `dsh.compatibility` 的定义，加号语义无从核实，未动。
-- **指南分支快照后台刷新不是原子的（2026-12-19 发现，未动）**：detached 子进程在快照目录里 `git reset --hard` 原地更新，同时跑着的扫描可能读到半更新的目录（新索引引用尚未落盘的文件）。只在快照过期后的那一次刷新窗口内成立。
 - **缓存目录残留旧版本文件（2026-12-19 发现，未动）**：`fleet-audit-v1` 到 `v3` 的缓存文件换版本后不清理，一直留在 `~/.cache/dsh-plugin-fast-adapt/`。本轮把缓存升到 v5，同样没有清理 v4。
 - **git 钩子环境泄漏改写调用方仓库（2026-12-19，已修）**：在链接 worktree 里提交触发 `pre-commit` 自检时，git 给钩子注入绝对 `GIT_DIR` 与绝对 `GIT_INDEX_FILE`（主工作树只给相对 `GIT_INDEX_FILE=.git/index`，所以平时不显形）；自检里练 `git init` / `git commit` / `git push -u origin` 的用例继承了它们，全部落在调用方仓库上——三个假提交（`x`、`init`、`init`）写进当前分支并推到 origin，共享 `config` 被写进 `core.bare=true` 与测试身份 `Test <test@example.com>`。止损=备份后修复 config（还原 `core.bare=false`、删测试身份与假上游）、分支与索引退回原提交、本地假跟踪引用删除；远端暴露面核对=被推的树相对远端 main 零新增文件、零本机路径、零密钥，未公开内容没有外泄，垃圾分支的去留由用户定。根因修法=`gitChildEnv` 剥离仓库定向变量（`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_COMMON_DIR`、对象目录、`GIT_PREFIX`、`GIT_AUTHOR_*`、`GIT_COMMITTER_*` 等），`pre-commit` 钩子同名单再 `unset` 一道。回归=`proc-env.test.mjs`「钩子注入的仓库定向变量被剥离」「链接 worktree 的 pre-commit 环境不再带偏临时仓库」（不净化对照复现事故）。
 - **Windows 上异步 typecheck 把工具链缺失误判成编译失败（2026-12-19，已修，0.7.3 CI 实录）**：`runNpmScriptAsync` 用 `shell: true` 启动 runner，Windows 下找不到 pnpm 时不出 `error` 事件而是 `close` 非零（cmd 9009）；`close` 分支没有 `toolchainMissing` 判定，被判 FAIL 而非 SKIPPED，run.mjs 退出码 2，Windows CI 的 plan-b 用例红（macOS 与 Linux 走 ENOENT 的 `error` 分支不受影响）。修法=`close` 分支补同契约的 SKIPPED 判定与文案；回归=既有 plan-b 用例在 Windows CI 上覆盖。

@@ -51,6 +51,8 @@ const SELF_TEST_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-cache-
 const SELF_TEST_RUNS = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-adapt-runs-'))
 process.env.DSH_PFA_CACHE_DIR = SELF_TEST_CACHE
 process.env.DSH_PFA_RUNS_DIR = SELF_TEST_RUNS
+// 自检已把日志根隔离到临时目录；剥离父进程继承的 DSH_PFA_NO_LOG，防止调用方禁写时让 runlog 用例误红。
+delete process.env.DSH_PFA_NO_LOG
 process.on('exit', () => {
   for (const dir of [SELF_TEST_CACHE, SELF_TEST_RUNS]) {
     try {
@@ -1231,7 +1233,7 @@ test('run：离线全链编排产出统一报告并写日志；sanitize 脱敏�
       '原始日志保留完整路径供本地复盘',
     )
   } finally {
-    delete process.env.DSH_PFA_RUNS_DIR
+    process.env.DSH_PFA_RUNS_DIR = SELF_TEST_RUNS
   }
 })
 
@@ -1391,7 +1393,7 @@ test('run-log doctor：运行日志 × 宿主启动日志交叉核对', () => {
     assert.ok(noscan.advice.includes('scan.reason'), '建议应指向 scan.reason')
     assert.strictEqual(report.host.verdict, 'host-failure', 'undeclared-inject 信号应让宿主总判为 host-failure')
   } finally {
-    delete process.env.DSH_PFA_RUNS_DIR
+    process.env.DSH_PFA_RUNS_DIR = SELF_TEST_RUNS
     fs.rmSync(runsDir, { recursive: true, force: true })
     fs.rmSync(logsDir, { recursive: true, force: true })
   }
@@ -1598,7 +1600,7 @@ test('runlog 索引记 phases 三态：scan 跳过不再与「满分」混淆', 
     assert.strictEqual(runs[0].phases.typecheck, 'skipped')
     assert.strictEqual(runs[0].auditScore, 100, '体检照记，但 phases 标明扫描没跑')
   } finally {
-    delete process.env.DSH_PFA_RUNS_DIR
+    process.env.DSH_PFA_RUNS_DIR = SELF_TEST_RUNS
   }
 })
 
@@ -1630,7 +1632,7 @@ test('runlog 记录工具仓 dirty 标记（版本与 commit 拆对可识别）'
       assert.strictEqual(listRuns(1)[0].toolDirty, true, '未提交改动 dirty=true')
     }
   } finally {
-    delete process.env.DSH_PFA_RUNS_DIR
+    process.env.DSH_PFA_RUNS_DIR = SELF_TEST_RUNS
   }
 })
 

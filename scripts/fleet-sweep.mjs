@@ -322,17 +322,18 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
   }
 
   let healthStatus = HEALTH_STATUS.HEALTHY
-  const issues = []
-  if (!build.ok) { healthStatus = HEALTH_STATUS.BROKEN; issues.push(build.reason || '未构建') }
-  if (criticalCount || highCount) { healthStatus = HEALTH_STATUS.BROKEN; issues.push(...findings.filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH').map((f) => f.title)) }
+  const rawIssues = []
+  if (!build.ok) { healthStatus = HEALTH_STATUS.BROKEN; rawIssues.push(build.reason || '未构建') }
+  if (criticalCount || highCount) { healthStatus = HEALTH_STATUS.BROKEN; rawIssues.push(...findings.filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH').map((f) => f.title)) }
   else if (mediumCount || (typeof audit.overallScore === 'number' && audit.overallScore < 85)) {
     if (healthStatus !== HEALTH_STATUS.BROKEN) healthStatus = HEALTH_STATUS.WARNING
-    issues.push(...findings.filter((f) => f.severity === 'MEDIUM').map((f) => f.title))
+    rawIssues.push(...findings.filter((f) => f.severity === 'MEDIUM').map((f) => f.title))
   }
   if (item.state === LIFECYCLE_STATE.RUNNING && envData?.ghostHost?.verdict === GHOST_HOST_VERDICT.STALE) {
-    issues.push(`幽灵代际风险: ${envData.ghostHost.reason}`)
+    rawIssues.push(`幽灵代际风险: ${envData.ghostHost.reason}`)
     if (healthStatus === HEALTH_STATUS.HEALTHY) healthStatus = HEALTH_STATUS.WARNING
   }
+  const issues = summarizeIssues(rawIssues)
 
   const useProfLogs = item.installed && item.profile && item.profile !== 'workspace' && item.profile !== 'host-log' && logFailuresByProfile instanceof Map
   const scopedF = useProfLogs ? logFailuresByProfile.get(item.profile) : logFailures
@@ -366,8 +367,29 @@ export function inspectPluginItem(rawItem, { hostInfo = null, targetVersion = nu
     ...(audit.auditError ? { auditError: true } : {}),
     ...(audit.unloadResidual ? { unloadResidual: true } : {}), ...(audit.hostBundled ? { hostBundled: true } : {}), ...(appliedPatches ? { appliedPatches } : {}),
     // 没审过（无分数、无问题）显式打标，JSON 消费方不必自己从 score === null 反推
-    ...(audit.overallScore === null && !issues.length ? { unauded: true } : {}),
+    ...(audit.overallScore === null && !issues.length ? { unaudited: true } : {}),
   }
+}
+
+/** 聚合重复问题文案：同条文案保留首次出现顺序，多于 1 次追加 (×N)，避免看板与 JSON 刷屏。 */
+export function summarizeIssues(list) {
+  const counts = new Map()
+  for (const raw of list || []) {
+    const s = String(raw || '').trim()
+    if (!s) continue
+    counts.set(s, (counts.get(s) || 0) + 1)
+  }
+  return [...counts.entries()].map(([msg, n]) => (n > 1 ? `${msg} (×${n})` : msg))
+}
+
+function pruneOldFleetCaches(dir, keepName) {
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (name !== keepName && /^fleet-audit-v\d+\.json$/.test(name)) {
+        try { fs.rmSync(path.join(dir, name), { force: true }) } catch {}
+      }
+    }
+  } catch {}
 }
 
 function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = null } = {}) {
@@ -377,7 +399,10 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
   // v4：审计器异常不再写成 CRITICAL 缓存、asar 集合形状修复改变审计结论，不复用 v3（含 2026-12-18 假 P0 毒条目）。
   // v5：测试文件不进常设规则、宿主缺包先查插件侧可解析、spawn 垫片豁免生命周期规则、同一共享状态只记一条、
   // 开发依赖按 React 主版本判——五处都改变审计结论，不复用 v4 里按旧判据算出的分。
-  const cacheFile = path.join(cacheRoot(), 'fleet-audit-v5.json')
+  // v6：standardsScore LOW 扣分封顶 20 分改变总分，且落盘时顺手清理旧 schema 缓存文件。
+  const cacheDir = cacheRoot()
+  const cacheName = 'fleet-audit-v6.json'
+  const cacheFile = path.join(cacheDir, cacheName)
   const envStamp = `${toolStamp().tool?.version || '0'}\0${hostVersion || ''}\0${desktopHostVersion || ''}`
   let disk = { envStamp, entries: {} }, dirty = false
   const parsed = readJsonSafe(cacheFile)
@@ -414,6 +439,7 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
         const keys = Object.keys(disk.entries)
         if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete disk.entries[k]
         writeJsonAtomic(cacheFile, disk)
+        pruneOldFleetCaches(cacheDir, cacheName)
       } catch {}
     },
   }
@@ -461,14 +487,14 @@ export async function prefetchFleetAudits(plan, { concurrency = 4, workerFile: w
 }
 
 /** 没体检的条目（没有分数也没有问题）不算健康：四类互斥，加起来等于总数。 */
-const isUnauded = (x) => x.score === null && !x.issues.length
+const isUnaudited = (x) => x.score === null && !x.issues.length
 export function countHealth(items) {
   return {
     total: items.length,
-    unauded: items.filter(isUnauded).length,
-    healthy: items.filter((r) => r.healthStatus === HEALTH_STATUS.HEALTHY && !isUnauded(r)).length,
-    warning: items.filter((r) => r.healthStatus === HEALTH_STATUS.WARNING && !isUnauded(r)).length,
-    broken: items.filter((r) => r.healthStatus === HEALTH_STATUS.BROKEN && !isUnauded(r)).length,
+    unaudited: items.filter(isUnaudited).length,
+    healthy: items.filter((r) => r.healthStatus === HEALTH_STATUS.HEALTHY && !isUnaudited(r)).length,
+    warning: items.filter((r) => r.healthStatus === HEALTH_STATUS.WARNING && !isUnaudited(r)).length,
+    broken: items.filter((r) => r.healthStatus === HEALTH_STATUS.BROKEN && !isUnaudited(r)).length,
   }
 }
 
@@ -632,7 +658,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
 
   // 没体检的条目单独计数、不计入健康：宿主内置包没有目录可审，以前在看板上显示「正常健康」并算进健康数——没审过不等于健康
   const counts = countHealth(items)
-  const { total, healthy, warning, broken, unauded } = counts
+  const { total, healthy, warning, broken, unaudited } = counts
   const byPlatform = { web: items.filter((x) => x.platform === 'web'), app: items.filter((x) => x.platform === 'app'), core: items.filter((x) => x.platform === 'core') }
   const byState = { running: items.filter((x) => x.state === LIFECYCLE_STATE.RUNNING), enabled: items.filter((x) => x.state === LIFECYCLE_STATE.ENABLED), disabled: items.filter((x) => x.state === LIFECYCLE_STATE.DISABLED), workspace: items.filter((x) => x.sourceType === 'WORKSPACE') }
   const performanceRanking = items
@@ -640,7 +666,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     .sort((a, b) => a.performanceScore - b.performanceScore || (b.perfIssues?.length || 0) - (a.perfIssues?.length || 0))
     .map((x) => ({ name: x.name, profile: x.profile ?? null, performanceScore: x.performanceScore, perfIssues: x.perfIssues || [] }))
   const summary = {
-    total, healthy, warning, broken, unauded, hostVersion: hostInfo?.version || null, targetVersion: targetVer,
+    total, healthy, warning, broken, unaudited, hostVersion: hostInfo?.version || null, targetVersion: targetVer,
     desktopHostVersion: envData?.desktopApp?.hostVersion || null, targetVersionByPlatform: { app: envData?.desktopApp?.hostVersion || targetVer, web: targetVer },
     activeHostProcesses: (envData.runningProcesses || []).length,
     hostLogScanError,
@@ -677,7 +703,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
     kind: RUN_KIND.FLEET, time: new Date().toISOString(), durationMs: Date.now() - startedAt, subject: 'fleet', ...toolStamp(),
     host: { version: summary.hostVersion },
     fleet: {
-      counts: { total, healthy, warning, broken, ...(unauded ? { unauded } : {}) },
+      counts: { total, healthy, warning, broken, ...(unaudited ? { unaudited } : {}) },
       scope: { workspace: scanWorkspace, installed: scanInstalled, profile: args.profile ?? null, dedupe: Boolean(args.dedupe), applyCompat: Boolean(args.applyCompat), prReady: Boolean(args.prReady) },
       byPlatform: summary.byPlatform, byState: summary.byState, targetVersion: targetVer, desktopHostVersion: summary.desktopHostVersion,
       broken: items.filter((i) => i.healthStatus === HEALTH_STATUS.BROKEN).map((i) => ({ name: i.name, version: i.version, dir: i.dir, profile: i.profile, issues: i.issues.slice(0, 2) })),
@@ -723,7 +749,7 @@ export async function runFleetSweep(argv = process.argv.slice(2)) {
   printSection('三、已安装 Web', byPlatform.web.filter((x) => x.sourceType !== 'WORKSPACE'))
   printSection('四、已安装 Desktop (APP)', byPlatform.app.filter((x) => x.sourceType !== 'WORKSPACE'))
   printSection('五、已禁用 (DISABLED)', byState.disabled)
-  process.stdout.write(`\n【统计】共 ${total} | 健康: ${healthy} | 需优化: ${warning} | 高危: ${broken}${unauded ? ` | 未体检: ${unauded}（没有可审目录，不计入健康）` : ''}\n`)
+  process.stdout.write(`\n【统计】共 ${total} | 健康: ${healthy} | 需优化: ${warning} | 高危: ${broken}${unaudited ? ` | 未体检: ${unaudited}（没有可审目录，不计入健康）` : ''}\n`)
   if (summary.hostLogStale?.droppedRuns.length) {
     const s = summary.hostLogStale
     process.stdout.write(`【宿主日志】已忽略 ${s.droppedRuns.length} 份旧日志的 ${s.droppedEntries} 条记录（不挂到现装插件上）：\n`)

@@ -761,3 +761,12 @@ test('规则 lifecycle-unpaired-resource：标了 separateProcess 的 spawn 垫�
   assert.strictEqual(scan([shim]).findings.filter((f) => f.rule === 'lifecycle-unpaired-resource').length, 0, '子进程垫片里的信号处理不是热重载泄漏')
   assert.strictEqual(scan([{ ...shim, separateProcess: false }]).findings.filter((f) => f.rule === 'lifecycle-unpaired-resource').length, 1, '不被 spawn 的同类文件照报（循环里那一处 process.on 调用）')
 })
+
+test('standardsScore：LOW 扣分封顶 20 分，HIGH/MEDIUM 仍按实扣除不封顶', () => {
+  const manyLow = Array.from({ length: 60 }, (_, i) => ({ severity: 'LOW', title: `extra-${i}` }))
+  assert.strictEqual(standardsScore(manyLow), 80, '60 条 LOW 应封顶扣 20 分得 80，不再扣成 0 分')
+  const fewLow = Array.from({ length: 3 }, (_, i) => ({ severity: 'LOW', title: `extra-${i}` }))
+  assert.strictEqual(standardsScore(fewLow), 88, '3 条 LOW 仍按 4 分/条扣 12 分')
+  const mixed = [...manyLow, { severity: 'HIGH', title: 'h1' }, { severity: 'MEDIUM', title: 'm1' }]
+  assert.strictEqual(standardsScore(mixed), 57, 'LOW 封顶 20 + HIGH 15 + MEDIUM 8 = 扣 43 分')
+})

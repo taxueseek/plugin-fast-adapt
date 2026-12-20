@@ -20,23 +20,44 @@ import { SYMBOL_TEXT_PRESENCE } from './run-states.mjs'
 
 export const INDEX_EXTENSIONS = Object.freeze(['.js', '.mjs', '.cjs', '.ts', '.json'])
 export const MAX_FILE_BYTES = 2 * 1024 * 1024
-/** 每个符号最多展示几条证据。索引本身存完整命中列表（s4 起），这里只约束证据条数。 */
+/** 每个符号最多展示几条证据。低于 NARROW_MAX 的符号存完整命中列表供段交集，高频词截断到 KEEP_FILES 并标 c:1（s5 起）。 */
 export const KEEP_FILES = 8
 const EVIDENCE_FILES = 5
 const SAMPLE_PER_BUCKET = 50
 const TOKEN = /[A-Za-z_$][A-Za-z0-9_$]+/g
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]+$/
 /** 段交集的候选上限：超过它说明交集没起收窄作用，退回全扫（判据不变，只是慢）。 */
-const NARROW_MAX = 2000
+export const NARROW_MAX = 2000
 
 export const isIdentifierToken = (s) => IDENTIFIER.test(String(s || ''))
 
 /** 索引落盘位置：缓存根下 host-index/v<版本>.json.gz，文件名即用途与失效键。带 schema 后缀：旧索引与新索引形状不同，靠文件名隔开避免按旧指纹复用。
  *  s3：走软链包目录并记录读不到的文件——s2 及更早的索引在这些位置是静默少文件的，不能沿用。
- *  s4：命中列表不再截断到 KEEP_FILES，带点符号查询可以求段交集；去重键改目录级真实路径。 */
-export const INDEX_SCHEMA_SUFFIX = '.s4'
+ *  s4：命中列表不再截断到 KEEP_FILES，带点符号查询可以求段交集；去重键改目录级真实路径。
+ *  s5：高于 NARROW_MAX 的高频词只留前 KEEP_FILES 条并标 c:1（压掉 65%+ 冗余 posting），并存 rootStamp 做两级快速新鲜度校验。 */
+export const INDEX_SCHEMA_SUFFIX = '.s5'
 export function indexFilePath(version, env = process.env) {
   return path.join(cacheSubdir('host-index', env), `v${String(version).replace(/^v/, '') || 'unknown'}${INDEX_SCHEMA_SUFFIX}.json.gz`)
+}
+
+/** 轻量根印记：只 stat 每个搜索根及其 package.json / node_modules / @deepseek-ai（约 10 次 stat，<1ms）。
+ *  用于已安装宿主版本的快速新鲜度命中；发现变更或显式 --verify-index 时再走全量 24k 文件指纹校验。 */
+export function fastRootStamp(roots) {
+  const parts = []
+  const statSig = (p) => {
+    try { const s = fs.statSync(p); return `${Math.trunc(s.mtimeMs)}:${s.size}` } catch { return '-' }
+  }
+  for (const r of roots || []) {
+    const abs = path.resolve(r)
+    parts.push([
+      abs,
+      statSig(abs),
+      statSig(path.join(abs, 'package.json')),
+      statSig(path.join(abs, 'node_modules')),
+      statSig(path.join(abs, 'node_modules', '@deepseek-ai')),
+    ].join('|'))
+  }
+  return crypto.createHash('sha1').update(parts.join('\n')).digest('hex')
 }
 
 /**
@@ -130,21 +151,41 @@ export function buildHostIndex(roots, { version = null } = {}) {
   }
   const index = {
     version, builtAt: new Date().toISOString(), roots: [...roots],
+    rootStamp: fastRootStamp(roots),
     fingerprint: fingerprintOf(files), fileCount: files.length - unreadableFiles.length, symbolCount: symbols.size,
     extensions: [...INDEX_EXTENSIONS], maxFileBytes: MAX_FILE_BYTES, skipped, unreadable, unreadableFiles,
     files: files.map((f) => f.file), symbols: {},
   }
-  // f 存完整命中列表：带点符号查询要靠段求交集收窄，截断到 8 条会让交集失去意义（s4 起）
-  for (const [name, hits] of symbols) index.symbols[name] = { n: hits.length, f: hits }
+  // 高于 NARROW_MAX 的高频词（如 return/const/default/ctx）在段交集里不起收窄作用，只留 KEEP_FILES 条证据并标 c:1，
+  // 避免 300 万+ 冗余 posting 拖慢每次 gunzip + JSON.parse；<= NARROW_MAX 的符号存完整命中列表供精确求交集（s5）。
+  for (const [name, hits] of symbols) {
+    index.symbols[name] = hits.length > NARROW_MAX
+      ? { n: hits.length, f: hits.slice(0, KEEP_FILES), c: 1 }
+      : { n: hits.length, f: hits }
+  }
   return index
+}
+
+function pruneOldIndexSchemas(dir, version, keepBase) {
+  const prefix = `v${String(version).replace(/^v/, '') || 'unknown'}`
+  const oldRe = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\.s\\d+)?\\.json\\.gz$`)
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (name !== keepBase && oldRe.test(name)) {
+        try { fs.rmSync(path.join(dir, name), { force: true }) } catch {}
+      }
+    }
+  } catch {}
 }
 
 export function saveHostIndex(index, env = process.env) {
   const file = indexFilePath(index.version, env)
-  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const dir = path.dirname(file)
+  fs.mkdirSync(dir, { recursive: true })
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
   fs.writeFileSync(tmp, zlib.gzipSync(Buffer.from(JSON.stringify(index), 'utf8')))
   fs.renameSync(tmp, file)
+  pruneOldIndexSchemas(dir, index.version, path.basename(file))
   return file
 }
 
@@ -155,16 +196,26 @@ export function loadHostIndex(version, env = process.env) {
 const sameRoots = (a, b) => Array.isArray(a) && a.length === b.length && a.every((r, i) => path.resolve(r) === path.resolve(b[i]))
 
 /**
- * 拿一份可用索引：命中缓存要先核对内容指纹，指纹不一致就重建。
- * persist=false 时只在内存里建，不落盘——自检与显式传入的假宿主走这条。
+ * 拿一份可用索引：命中缓存时先走轻量 rootStamp（<1ms）；stamp 变动或 verify=true 再核对全量内容指纹，
+ * 指纹不一致就重建。persist=false 时只在内存里建，不落盘——自检与显式传入的假宿主走这条。
  * 构建失败直接抛，由调用方报 unknown，绝不报成「不存在」。
  */
-export function ensureHostIndex({ roots, version = null, persist = false, env = process.env }) {
+export function ensureHostIndex({ roots, version = null, persist = false, verify = false, env = process.env }) {
   if (!roots?.length) throw new Error('没有宿主搜索根')
   if (persist && version) {
     const cached = loadHostIndex(version, env)
-    if (cached && sameRoots(cached.roots, roots) && cached.fingerprint === fingerprintOf(listIndexFiles(roots).files)) {
-      return { index: cached, source: 'cache' }
+    if (cached && sameRoots(cached.roots, roots)) {
+      const curStamp = fastRootStamp(roots)
+      if (!verify && cached.rootStamp && cached.rootStamp === curStamp) {
+        return { index: cached, source: 'cache' }
+      }
+      if (cached.fingerprint === fingerprintOf(listIndexFiles(roots).files)) {
+        if (cached.rootStamp !== curStamp) {
+          cached.rootStamp = curStamp
+          try { saveHostIndex(cached, env) } catch {}
+        }
+        return { index: cached, source: 'cache' }
+      }
     }
   }
   const index = buildHostIndex(roots, { version })
@@ -191,17 +242,24 @@ function firstLineOf(index, i, symbol) {
 }
 
 /** 段交集收窄：带点符号（`ctx.sessions`、`llm/stream`）没有整体索引键，但每段都是索引里的 token。
- *  返回候选文件下标；null 表示收窄不适用（段太少或太短），调用方退回全扫。 */
+ *  先查每段是否存在（任一段零命中即整符号零命中），再仅对未截断段按集合从小到大求交集；
+ *  若所有段都超过 NARROW_MAX 被截断，返回 null 退回全扫，判据不变、零假阴性。 */
 function segmentCandidates(index, symbol) {
   const parts = symbol.split(/[^A-Za-z0-9_$]+/).filter((p) => isIdentifierToken(p) && p.length >= 3)
   if (parts.length < 2) return null
-  let cand = null
+  const uncapped = []
   for (const p of parts) {
     const entry = index.symbols[p]
     // 某一段在任何文件里都没出现 → 整符号必然零命中
     if (!entry) return []
-    const set = new Set(entry.f)
-    cand = cand ? cand.filter((i) => set.has(i)) : [...set]
+    if (!entry.c) uncapped.push(entry.f)
+  }
+  if (!uncapped.length) return null
+  uncapped.sort((a, b) => a.length - b.length)
+  let cand = uncapped[0]
+  for (let k = 1; k < uncapped.length; k++) {
+    const set = new Set(uncapped[k])
+    cand = cand.filter((i) => set.has(i))
     if (!cand.length) return []
   }
   return cand

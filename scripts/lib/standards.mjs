@@ -418,6 +418,16 @@ export function scanStandards(pluginDir, { files = null, entryFile = null, pkg =
   return { findings, scannedFiles: scanned.length, entry: entryRel, exportNames }
 }
 
+// LOW（如入口多余值导出，P2 建议优化）累计扣分封顶 20 分，防止单类 P2 项把 standards 压成 0 分，
+// 与 HIGH（-15）/ MEDIUM（-8）拉开层次；HIGH/MEDIUM 仍不封顶。
+export const MAX_LOW_STANDARDS_PENALTY = 20
+
 export function standardsScore(findings) {
-  return Math.max(0, findings.reduce((s, f) => s - (f.severity === 'HIGH' ? 15 : f.severity === 'MEDIUM' ? 8 : 4), 100))
+  let hiMed = 0, low = 0
+  for (const f of findings) {
+    if (f.severity === 'HIGH') hiMed += 15
+    else if (f.severity === 'MEDIUM') hiMed += 8
+    else low += 4
+  }
+  return Math.max(0, 100 - hiMed - Math.min(MAX_LOW_STANDARDS_PENALTY, low))
 }

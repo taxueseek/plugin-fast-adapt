@@ -751,3 +751,25 @@ test('log-doctor：崩溃报告目录读不到（不是不存在）→ unknown �
   assert.strictEqual(ok.crashDirError, null, '目录不存在不算读不到')
   assert.strictEqual(ok.verdict, LOG_DOCTOR_VERDICT.CLEAN)
 })
+
+test('log-doctor：默认过滤非宿主插件日志（maintain-/env-sweeper-），不把 startup 日志挤出窗口，allLogs 可含入', () => {
+  const dir = mkTmp('filter-non-host-logs')
+  const old = new Date('2026-12-15T01:00:00Z')
+  const newer = new Date('2026-12-20T01:00:00Z')
+  const startup = path.join(dir, 'startup-2026-12-15.log')
+  fs.writeFileSync(startup, '  error: StartupError\n    EADDRINUSE\n')
+  fs.utimesSync(startup, old, old)
+  for (let i = 0; i < 6; i++) {
+    const p = path.join(dir, `maintain-2026122${i}.log`)
+    fs.writeFileSync(p, 'maintenance ok\n')
+    fs.utimesSync(p, newer, newer)
+  }
+  const filtered = diagnoseLogs({ logsDir: dir, limit: 5, crashDir: path.join(dir, 'no-crash') })
+  assert.strictEqual(filtered.skippedNonHost, 6, '应披露跳过的非宿主日志数')
+  assert.deepStrictEqual(filtered.runs.map((r) => r.file), ['startup-2026-12-15.log'], '默认窗口只扫宿主日志，不被 maintain-*.log 挤出')
+  assert.strictEqual(filtered.verdict, LOG_DOCTOR_VERDICT.HOST_FAILURE)
+
+  const all = diagnoseLogs({ logsDir: dir, limit: 5, allLogs: true, crashDir: path.join(dir, 'no-crash') })
+  assert.strictEqual(all.skippedNonHost, 0)
+  assert.strictEqual(all.scanned, 5)
+})

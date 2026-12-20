@@ -10,6 +10,8 @@ import { isMainEntry } from './lib/main-entry.mjs'
 import { parseCliFlags } from './lib/usage.mjs'
 
 export const DEFAULT_LOGS_DIR = path.join(os.homedir(), '.dsh', 'logs')
+// 宿主日志命名白名单：排除 maintain-*.log / env-sweeper-*.log 等插件自写日志挤占默认 --limit 5 扫描窗口。
+export const HOST_LOG_NAME_RE = /^(?:startup-|dsh-)/i
 
 const SIGNALS = [
   { id: 'port-in-use', re: /EADDRINUSE/, action: '端口被旧宿主进程占用：lsof -nP -iTCP:<port> -sTCP:LISTEN 找到 PID 后结束它，或换端口重启。' },
@@ -38,11 +40,17 @@ export function readLogDir(logsDir) {
   catch (err) { return { entries: [], error: err?.code || String(err?.message || err) } }
 }
 
-function collectLogFiles(logsDir, pattern) {
+function collectLogFiles(logsDir, pattern, { allLogs = false } = {}) {
   const { entries, error } = readLogDir(logsDir)
   const pat = pattern ? new RegExp(pattern) : null
+  let skippedNonHost = 0
   const files = entries
-    .filter((e) => e.isFile() && e.name.endsWith('.log') && !CRASH_REPORT_NAME.test(e.name) && (!pat || pat.test(e.name)))
+    .filter((e) => {
+      if (!e.isFile() || !e.name.endsWith('.log') || CRASH_REPORT_NAME.test(e.name)) return false
+      if (pat) return pat.test(e.name)
+      if (!allLogs && !HOST_LOG_NAME_RE.test(e.name)) { skippedNonHost++; return false }
+      return true
+    })
     .map((e) => {
       const full = path.join(logsDir, e.name)
       let st = null
@@ -50,11 +58,11 @@ function collectLogFiles(logsDir, pattern) {
       return { file: e.name, path: full, mtimeMs: st?.mtimeMs ?? 0, size: st?.size ?? 0 }
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
-  return { files, error }
+  return { files, error, skippedNonHost }
 }
 
-export function listLogFiles(logsDir = DEFAULT_LOGS_DIR, { limit = 10, pattern = null } = {}) {
-  const { files } = collectLogFiles(logsDir, pattern)
+export function listLogFiles(logsDir = DEFAULT_LOGS_DIR, { limit = 10, pattern = null, allLogs = false } = {}) {
+  const { files } = collectLogFiles(logsDir, pattern, { allLogs })
   return limit ? files.slice(0, limit) : files
 }
 
@@ -210,8 +218,8 @@ export function parseStartupLog(text) {
   }
 }
 
-export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = null, crashDir = DEFAULT_CRASH_DIR, allHistory = false } = {}) {
-  const { files: allFiles, error: dirError } = collectLogFiles(logsDir, pattern)
+export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = null, crashDir = DEFAULT_CRASH_DIR, allHistory = false, allLogs = false } = {}) {
+  const { files: allFiles, error: dirError, skippedNonHost } = collectLogFiles(logsDir, pattern, { allLogs })
   const files = limit ? allFiles.slice(0, limit) : allFiles
   const runs = [], signalCounts = new Map(), signalLogs = new Map()
   const countSignals = (sigs, file) => { for (const s of sigs) { signalCounts.set(s.id, (signalCounts.get(s.id) || 0) + 1); (signalLogs.get(s.id) || (signalLogs.set(s.id, []), signalLogs.get(s.id))).push(file) } }
@@ -253,14 +261,14 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
     : (dirError || crashDirError || !allFiles.length) ? LOG_DOCTOR_VERDICT.UNKNOWN
     : LOG_DOCTOR_VERDICT.CLEAN
   return {
-    logsDir, scanned: files.length, available: allFiles.length, truncated: allFiles.length > files.length, dirError,
+    logsDir, scanned: files.length, available: allFiles.length, skippedNonHost, truncated: allFiles.length > files.length, dirError,
     runs, crashDir, crashDirError, crashReports, signalSummary, verdict,
   }
 }
 
 if (isMainEntry(import.meta.url)) {
-  const USAGE = '用法: node scripts/log-doctor.mjs [--logs <目录>] [--limit N] [--pattern <正则>] [--crash-dir <目录>] [--all-history]'
-  const { flags, help } = parseCliFlags(process.argv.slice(2), { booleans: ['all-history'], values: ['logs', 'limit', 'pattern', 'crash-dir'], usage: USAGE, exitCode: 2 })
+  const USAGE = '用法: node scripts/log-doctor.mjs [--logs <目录>] [--limit N] [--pattern <正则>] [--crash-dir <目录>] [--all-history] [--all-logs]'
+  const { flags, help } = parseCliFlags(process.argv.slice(2), { booleans: ['all-history', 'all-logs'], values: ['logs', 'limit', 'pattern', 'crash-dir'], usage: USAGE, exitCode: 2 })
   if (help) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
   const report = diagnoseLogs({
     logsDir: flags.logs || DEFAULT_LOGS_DIR,
@@ -268,11 +276,13 @@ if (isMainEntry(import.meta.url)) {
     pattern: flags.pattern || null,
     crashDir: flags['crash-dir'] || DEFAULT_CRASH_DIR,
     allHistory: Boolean(flags['all-history']),
+    allLogs: Boolean(flags['all-logs']),
   })
   printJson(report)
-  const windowNote = report.truncated ? `，目录里共 ${report.available} 份，只读了最近 ${report.scanned} 份` : ''
+  const windowNote = report.truncated ? `，宿主日志共 ${report.available} 份，只读了最近 ${report.scanned} 份` : ''
+  const skipNote = report.skippedNonHost ? `，已跳过 ${report.skippedNonHost} 份非宿主日志（--all-logs 可含入）` : ''
   const errNote = report.dirError ? `，目录读不到（${report.dirError}）` : ''
-  process.stderr.write(`\n日志目录: ${report.logsDir}（扫 ${report.scanned} 份${windowNote}${errNote}）\n结论: ${report.verdict}\n`)
+  process.stderr.write(`\n日志目录: ${report.logsDir}（扫 ${report.scanned} 份${windowNote}${skipNote}${errNote}）\n结论: ${report.verdict}\n`)
   for (const run of report.runs) {
     if (!run.isStartup) continue
     const when = run.meta?.timestamp || new Date(run.mtimeMs).toISOString()

@@ -29,5 +29,7 @@ node scripts/codemod.mjs <插件目录> [--apply]        # 确定性违规自动
 
 ## 自动化与人工边界
 
-- **已自动化（9 条）**：`top-level-await`、`loader-entry-shape`、`shared-state-no-owner`、`cross-package-relative-import`、`lifecycle-unpaired-resource`、`vendor-rescope-unscoped`、`waterfall-missing-next`、`llm-message-missing-source`、`llm-stream-chunk-field`（真源在 `scripts/lib/standards.mjs`，已纳入 `plugin-audit` 第五维）。
+- **已自动化（9 条常设规则 + 3 条客户端首帧规则）**：
+  - 常设规则（`standards` 维，真源在 `scripts/lib/standards.mjs`，LOW 扣分封顶 20 分）：`top-level-await`、`loader-entry-shape`、`shared-state-no-owner`、`cross-package-relative-import`、`lifecycle-unpaired-resource`、`vendor-rescope-unscoped`、`waterfall-missing-next`、`llm-message-missing-source`、`llm-stream-chunk-field`。
+  - 客户端首帧规则（`performance` 维，真源在 `scripts/plugin-audit.mjs`）：`client-boot-missing-immediately`、`client-boot-blocking-ui-inject`、`client-boot-blocking-rpc-inject`（另含 eager 重型导入检查）。
 - **人工核对**：`dispose` 是否彻底停稳、回调异常隔离、slot 稳定组件引用、空值与缺失区分、注册表查重、原子环境变量组净化与链接安全删除（详见上游 `docs/defensive-patterns/`）。

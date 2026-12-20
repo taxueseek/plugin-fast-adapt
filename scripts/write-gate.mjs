@@ -9,7 +9,7 @@ import { readPackageJson } from './lib/package-json.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { usageError } from './lib/usage.mjs'
 
-export async function runWriteGate(pluginDir, { guideRoot = null, localVersion = null, targetVersion = null, skipSmoke = false, detectEnv = probeEnvironment } = {}) {
+export async function runWriteGate(pluginDir, { guideRoot = null, localVersion = null, targetVersion = null, skipSmoke = false, includeTests = false, detectEnv = probeEnvironment } = {}) {
   const root = path.resolve(pluginDir), hardGates = [], discretion = [], skipped = []
   const env = detectEnv(root), activation = env.activation, harnessVersion = env.globalDsh?.version || null
 
@@ -23,7 +23,7 @@ export async function runWriteGate(pluginDir, { guideRoot = null, localVersion =
   hardGates.push({ gate: 'manifest', pass: manifestGate.pass, detail: manifestGate.detail, ...(manifestGate.hits ? { hits: manifestGate.hits } : {}) })
   const namingGate = checkNamingProjection(root, pkg)
   hardGates.push({ gate: 'naming', pass: namingGate.pass, detail: namingGate.detail, ...(namingGate.hits ? { hits: namingGate.hits } : {}), ...(namingGate.issues ? { issues: namingGate.issues } : {}) })
-  const secretsGate = checkHardcodedSecrets(root)
+  const secretsGate = checkHardcodedSecrets(root, { includeTests })
   hardGates.push({ gate: 'secrets', pass: secretsGate.pass, detail: secretsGate.detail, ...(secretsGate.hits ? { hits: secretsGate.hits } : {}) })
 
   // 指南自动发现：本地分支快照优先，再退 tag 缓存（零网络）
@@ -73,7 +73,7 @@ export async function runWriteGate(pluginDir, { guideRoot = null, localVersion =
 }
 
 if (isMainEntry(import.meta.url)) {
-  const USAGE = '用法: node scripts/write-gate.mjs <插件目录> [--guide <guide-root> [本机版本 目标版本]] [--skip-smoke]'
+  const USAGE = '用法: node scripts/write-gate.mjs <插件目录> [--guide <guide-root> [本机版本 目标版本]] [--skip-smoke] [--include-tests]'
   const argv = process.argv.slice(2), pos = [], flags = {}
   if (argv.includes('--help') || argv.includes('-h')) { process.stderr.write(`${USAGE}\n`); process.exit(0) }
   for (let i = 0; i < argv.length; i++) {
@@ -83,11 +83,12 @@ if (isMainEntry(import.meta.url)) {
       flags.localVersion = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : null
       flags.targetVersion = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : null
     } else if (a === '--skip-smoke') flags.skipSmoke = true
-    else if (a.startsWith('--')) usageError(USAGE, `未知参数「${a}」，支持 --guide/--skip-smoke`)
+    else if (a === '--include-tests') flags.includeTests = true
+    else if (a.startsWith('--')) usageError(USAGE, `未知参数「${a}」，支持 --guide/--skip-smoke/--include-tests`)
     else pos.push(a)
   }
   if (!pos.length) usageError(USAGE, '缺 <插件目录>')
-  runWriteGate(pos[0], { guideRoot: flags.guide || null, localVersion: flags.localVersion || null, targetVersion: flags.targetVersion || null, skipSmoke: flags.skipSmoke === true })
+  runWriteGate(pos[0], { guideRoot: flags.guide || null, localVersion: flags.localVersion || null, targetVersion: flags.targetVersion || null, skipSmoke: flags.skipSmoke === true, includeTests: flags.includeTests === true })
     .then((r) => { printJson(r); process.stderr.write(`\n[出生证] ${r.plugin} → ${r.verdict}\n`); process.exit(r.verdict === 'pass' ? 0 : 1) })
     .catch((err) => { process.stderr.write(`失败: ${err.stack || err.message}\n`); process.exit(1) })
 }

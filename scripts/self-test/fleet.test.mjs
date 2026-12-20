@@ -8,7 +8,7 @@ import path from 'node:path'
 import { test, tmpPluginDir, tmpDir } from './harness.mjs'
 import { auditPlugin } from '../plugin-audit.mjs'
 import { dirFingerprint } from '../lib/fingerprint.mjs'
-import { discoverPlugins, inspectPlugin, inspectPluginItem, auditToolFailure, samePackageContent, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins, dropStaleLogRuns, bootLabel, countHealth, boardIssueText, prefetchFleetAudits } from '../fleet-sweep.mjs'
+import { discoverPlugins, inspectPlugin, inspectPluginItem, auditToolFailure, samePackageContent, checkBuild, resolveInstalledPluginDir, discoverHostLogOnlyPlugins, dropStaleLogRuns, bootLabel, countHealth, boardIssueText, summarizeIssues, prefetchFleetAudits } from '../fleet-sweep.mjs'
 import { LIFECYCLE_STATE, BUILD_STATUS, HEALTH_STATUS } from '../lib/run-states.mjs'
 import { parseStartupLog } from '../log-doctor.mjs'
 
@@ -1201,12 +1201,18 @@ test('巡检计数：没体检的条目不算健康，四类互斥加总等于�
     { score: 73, issues: ['y'], healthStatus: HEALTH_STATUS.BROKEN },
   ]
   const counts = countHealth(items)
-  assert.deepStrictEqual(counts, { total: 5, unauded: 1, healthy: 1, warning: 2, broken: 1 })
-  assert.strictEqual(counts.healthy + counts.warning + counts.broken + counts.unauded, counts.total)
+  assert.deepStrictEqual(counts, { total: 5, unaudited: 1, healthy: 1, warning: 2, broken: 1 })
+  assert.strictEqual(counts.healthy + counts.warning + counts.broken + counts.unaudited, counts.total)
   assert.strictEqual(boardIssueText(items[1]), '未体检：宿主内置包，不在巡检范围')
   assert.strictEqual(boardIssueText({ score: null, issues: [] }), '未体检')
   assert.strictEqual(boardIssueText(items[0]), '正常健康')
   assert.strictEqual(boardIssueText(items[3]), '目录未解析')
+
+  assert.deepStrictEqual(
+    summarizeIssues(['生产代码出现同步 I/O (readFileSync)', 'A', '生产代码出现同步 I/O (readFileSync)', '生产代码出现同步 I/O (readFileSync)', 'A']),
+    ['生产代码出现同步 I/O (readFileSync) (×3)', 'A (×2)'],
+    '重复问题文案应保序聚合计数，不再刷屏',
+  )
 })
 
 test('巡检看板：名称不截断，前 26 字符相同的两个插件分得清', () => {

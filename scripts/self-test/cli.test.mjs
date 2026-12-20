@@ -45,6 +45,26 @@ test('cli：四条子命令精准路由并原样透传后续参数', () => {
     script: 'scaffold.mjs',
     args: ['acme/hello', '--form', 'tool'],
   })
+  assert.deepStrictEqual(resolveCliCommand(['seams', 'ctx.tools', '--verify-index']), {
+    action: 'run',
+    script: 'seams.mjs',
+    args: ['ctx.tools', '--verify-index'],
+  })
+  assert.deepStrictEqual(resolveCliCommand(['gate', './my-plugin', '--skip-smoke']), {
+    action: 'run',
+    script: 'write-gate.mjs',
+    args: ['./my-plugin', '--skip-smoke'],
+  })
+  assert.deepStrictEqual(resolveCliCommand(['audit', './my-plugin', '--compact']), {
+    action: 'run',
+    script: 'plugin-audit.mjs',
+    args: ['./my-plugin', '--compact'],
+  })
+  assert.deepStrictEqual(resolveCliCommand(['heal', '--apply']), {
+    action: 'run',
+    script: 'env-heal.mjs',
+    args: ['--apply'],
+  })
 })
 
 test('cli：子命令自带 --help 时透传给目标脚本，不被顶层截胡', () => {
@@ -88,7 +108,7 @@ test('cli：真实子进程跑 --help 与 --version 输出版本号与全部子�
   const help = spawnSync(process.execPath, [path.join(SCRIPTS, 'cli.mjs'), '--help'], { encoding: 'utf8' })
   assert.strictEqual(help.status, 0)
   assert.match(help.stdout, new RegExp(`plugin-fast-adapt v${PKG.version.replaceAll('.', '\\.')}`))
-  for (const cmd of ['doctor', 'fleet', 'check', 'new']) {
+  for (const cmd of ['doctor', 'fleet', 'check', 'audit', 'seams', 'gate', 'fix', 'heal', 'logs', 'new', 'types']) {
     assert.ok(help.stdout.includes(`plugin-fast-adapt ${cmd}`), `--help 应列出 ${cmd}`)
   }
 

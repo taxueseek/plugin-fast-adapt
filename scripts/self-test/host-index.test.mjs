@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test, tmpPluginDir } from './harness.mjs'
-import { buildHostIndex, ensureHostIndex, querySymbol, diffHostIndexes, indexFilePath, listIndexFiles } from '../lib/host-index.mjs'
+import { buildHostIndex, ensureHostIndex, querySymbol, diffHostIndexes, indexFilePath, listIndexFiles, saveHostIndex, NARROW_MAX, KEEP_FILES } from '../lib/host-index.mjs'
 import { SYMBOL_TEXT_PRESENCE, GUIDE_STATE } from '../lib/run-states.mjs'
 import { querySeams, resolveGuideRoot } from '../seams.mjs'
 
@@ -271,4 +271,38 @@ test('seams：宿主侧证据每条都带可直达的绝对路径', () => {
   assert.strictEqual(r.hostEvidence.status, SYMBOL_TEXT_PRESENCE.TEXT_PRESENT)
   assert.strictEqual(r.hostEvidence.evidence.length, 1)
   assert.strictEqual(r.hostEvidence.evidence[0].abs, path.join(host, 'lib', 'm11.js'))
+})
+
+test('索引 s5：高频词截断保体量仍支持段交集、saveHostIndex 自动回收同版本旧 schema、fastRootStamp 快速命中且 verify 强校', () => {
+  const root = fakeHost('hi-s5-cache', { files: 6, needle: 'ctx.uniqueEndpoint' })
+  const cache = tmpPluginDir('hi-s5-cache-dir')
+  const env = { DSH_PFA_CACHE_DIR: cache }
+  const idxDir = path.join(cache, 'host-index')
+  fs.mkdirSync(idxDir, { recursive: true })
+  // 放入同版本旧 schema 与其它版本索引：保存 s5 时只回收同版本旧 schema，不动其它版本
+  const oldSameVer = path.join(idxDir, 'v9.9.8.s4.json.gz')
+  const otherVer = path.join(idxDir, 'v9.9.7.s5.json.gz')
+  fs.writeFileSync(oldSameVer, 'stale')
+  fs.writeFileSync(otherVer, 'keep')
+
+  const first = ensureHostIndex({ roots: [root], version: '9.9.8', persist: true, env })
+  assert.strictEqual(first.source, 'built')
+  assert.ok(first.index.rootStamp, 's5 索引应落盘 rootStamp')
+  assert.ok(!fs.existsSync(oldSameVer), '落盘 s5 后同版本旧 schema 应自动清理')
+  assert.ok(fs.existsSync(otherVer), '其它宿主版本的索引必须保留供 --diff 使用')
+
+  // 快速命中与 verify 强校都走缓存，且带点查询命中
+  const second = ensureHostIndex({ roots: [root], version: '9.9.8', persist: true, env })
+  assert.strictEqual(second.source, 'cache')
+  const verified = ensureHostIndex({ roots: [root], version: '9.9.8', persist: true, verify: true, env })
+  assert.strictEqual(verified.source, 'cache')
+
+  // 模拟高频段被截断（c: 1）：段交集跳过高频段，仍能靠另一低频段精确命中带点符号，且零命中不误判
+  const synthetic = structuredClone(first.index)
+  synthetic.symbols.ctx = { n: NARROW_MAX + 50, f: synthetic.symbols.ctx.f.slice(0, KEEP_FILES), c: 1 }
+  const dottedHit = querySymbol(synthetic, 'ctx.uniqueEndpoint')
+  assert.strictEqual(dottedHit.status, SYMBOL_TEXT_PRESENCE.TEXT_PRESENT, '高频段标 c:1 时仍应靠低频段收窄命中')
+  assert.strictEqual(dottedHit.hitFiles, 1)
+  const dottedMiss = querySymbol(synthetic, 'ctx.nonExistentMethod')
+  assert.strictEqual(dottedMiss.status, SYMBOL_TEXT_PRESENCE.TEXT_ABSENT, '任一段零命中必须立刻判零命中')
 })

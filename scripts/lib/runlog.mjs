@@ -79,7 +79,8 @@ export function pruneRuns(root = getLogRoot(), { retentionDays = 90, now = Date.
   return { pruned }
 }
 
-export function writeRunLog(payload, { toolDir, now = new Date() } = {}) {
+export function writeRunLog(payload, opts = {}) {
+  const { now = new Date() } = opts || {}
   if (process.env.DSH_PFA_NO_LOG === '1') return null
   try {
     const root = getLogRoot()
@@ -90,10 +91,15 @@ export function writeRunLog(payload, { toolDir, now = new Date() } = {}) {
     const base = `${stamp}-${String(plugin).replace(/[^\w.-]/g, '_')}`
     let file = path.join(root, `${base}.json`)
     for (let n = 2; fs.existsSync(file); n++) file = path.join(root, `${base}-${n}.json`)
-    const { commit, dirty } = toolGitInfo(toolDir)
+    // toolStamp() 把 toolDir 放在 payload 里，run.mjs 放在第二参 opts.toolDir；
+    // 显式传 { toolDir: null }（如自检跳过 git）优先，否则回退 payload.toolDir，并从落盘顶层剥离冗余 toolDir。
+    const explicitToolDir = opts && Object.hasOwn(opts, 'toolDir') ? opts.toolDir : undefined
+    const { toolDir: payloadToolDir, ...cleanPayload } = payload || {}
+    const resolvedToolDir = explicitToolDir !== undefined ? explicitToolDir : (payloadToolDir ?? null)
+    const { commit, dirty } = toolGitInfo(resolvedToolDir)
     const record = {
-      ...payload, kind,
-      tool: { name: 'plugin-fast-adapt', version: payload.tool?.version ?? null, dir: toolDir ?? null, commit, dirty },
+      ...cleanPayload, kind,
+      tool: { name: 'plugin-fast-adapt', version: cleanPayload.tool?.version ?? null, dir: resolvedToolDir, commit, dirty },
       machine: { platform: process.platform, node: process.version },
     }
     fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)

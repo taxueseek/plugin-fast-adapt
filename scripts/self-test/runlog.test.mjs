@@ -290,8 +290,33 @@ test('运行日志：宿主内工具的记录带种类（体检→audit、环境
       `${RUN_KIND.DOCTOR}:null`,
     ])
     assert.ok(readIndex(runsDir).every((r) => r.toolVersion === JSON.parse(fs.readFileSync(path.join(SCRIPTS, '..', 'package.json'), 'utf8')).version), '宿主内记录应带工具版本')
+    assert.ok(readIndex(runsDir).every((r) => Boolean(r.toolCommit)), '通过 toolStamp() 写入的 audit/doctor 记录应补齐 toolCommit（不再全 null）')
+    const firstBody = JSON.parse(fs.readFileSync(path.join(runsDir, readIndex(runsDir)[0].file), 'utf8'))
+    assert.strictEqual('toolDir' in firstBody, false, '冗余顶层 toolDir 不应泄漏进落盘 JSON')
+    assert.ok(firstBody.tool?.dir, 'tool.dir 应保留在规范字段内')
   } finally {
     if (prevNoLog !== undefined) process.env.DSH_PFA_NO_LOG = prevNoLog
+    if (prevRuns === undefined) delete process.env.DSH_PFA_RUNS_DIR
+    else process.env.DSH_PFA_RUNS_DIR = prevRuns
+  }
+})
+
+test('run-log doctor：按插件去重取各自最近一次 run，不被单一插件连跑顶出视野', () => {
+  const runsDir = tmpDir('correlate-dedupe')
+  const logsDir = tmpDir('correlate-dedupe-logs')
+  fs.writeFileSync(path.join(logsDir, 'dsh-web.log'), 'dsh web: http://127.0.0.1:3080/\n')
+  const prevRuns = process.env.DSH_PFA_RUNS_DIR
+  process.env.DSH_PFA_RUNS_DIR = runsDir
+  try {
+    const clean = { kind: RUN_KIND.RUN, scan: { findingCount: 0, bySeverity: [] }, smoke: { success: true }, typecheck: { status: 'ok' }, audit: { overallScore: 100 }, tool: {} }
+    writeRunLog({ ...clean, time: '2026-12-18T01:00:00.000Z', plugin: { name: 'p-older', version: '1.0.0' } }, { toolDir: null })
+    for (let i = 0; i < 25; i++) {
+      writeRunLog({ ...clean, time: `2026-12-18T02:${String(i).padStart(2, '0')}:00.000Z`, plugin: { name: 'p-spam', version: '1.0.0' } }, { toolDir: null })
+    }
+    const report = correlateRuns({ limit: 5, logsDir })
+    const names = report.plugins.map((p) => p.plugin)
+    assert.ok(names.includes('p-spam') && names.includes('p-older'), `单一插件连跑 25 次不应把其它插件顶出窗口，实得：${JSON.stringify(names)}`)
+  } finally {
     if (prevRuns === undefined) delete process.env.DSH_PFA_RUNS_DIR
     else process.env.DSH_PFA_RUNS_DIR = prevRuns
   }

@@ -133,15 +133,31 @@ export function scheduleSnapshotRefresh(dir, { branch = GUIDES_BRANCH } = {}) {
   return true
 }
 
-// detached 刷新子进程本体：fetch + reset 成功后才写新 meta；任一步失败静默退出（下轮重试）。
+// detached 刷新子进程本体：在同级临时副本里 fetch + reset 并写新 meta，完成后原子替换原快照目录；
+// 避免在原目录内原地 git reset --hard 造成并发扫描读到半更新状态。任一步失败清理临时目录并静默退出（下轮重试）。
 // 直接由 scheduleSnapshotRefresh 以 --refresh-snapshot 拉起，不进入 CLI 参数解析。
 export async function refreshSnapshotInBackground(dir, branch) {
+  const tag = `${process.pid}-${Date.now().toString(36)}`
+  const tmp = `${dir}.refresh-${tag}`
+  const old = `${dir}.old-${tag}`
   try {
-    await gitAsync(['-C', dir, 'fetch', '--depth', '1', 'origin', ...(branch ? [branch] : [])], { timeout: 60000 })
-    await gitAsync(['-C', dir, 'reset', '--hard', 'FETCH_HEAD'], { timeout: 60000 })
-    const commit = await gitAsync(['-C', dir, 'rev-parse', 'HEAD'], { timeout: 20000 }).catch(() => null)
-    fs.writeFileSync(path.join(dir, SNAPSHOT_META), JSON.stringify({ commit, fetchedAt: Date.now(), branch: branch || null }))
-  } catch {}
+    removeDirSafely(tmp)
+    fs.cpSync(dir, tmp, { recursive: true })
+    await gitAsync(['-C', tmp, 'fetch', '--depth', '1', 'origin', ...(branch ? [branch] : [])], { timeout: 60000 })
+    await gitAsync(['-C', tmp, 'reset', '--hard', 'FETCH_HEAD'], { timeout: 60000 })
+    const commit = await gitAsync(['-C', tmp, 'rev-parse', 'HEAD'], { timeout: 20000 }).catch(() => null)
+    fs.writeFileSync(path.join(tmp, SNAPSHOT_META), JSON.stringify({ commit, fetchedAt: Date.now(), branch: branch || null }))
+    fs.renameSync(dir, old)
+    try {
+      fs.renameSync(tmp, dir)
+    } catch (swapErr) {
+      try { if (!fs.existsSync(dir) && fs.existsSync(old)) fs.renameSync(old, dir) } catch {}
+      throw swapErr
+    }
+    removeDirSafely(old)
+  } catch {
+    removeDirSafely(tmp)
+  }
 }
 const snapshotResult = (dir, source, meta = readSnapshotMeta(dir)) => {
   const root = path.join(dir, 'docs', 'upgrade-guide')

@@ -209,3 +209,18 @@ test('密钥门：子目录读不到时判不完整、不给通过', () => {
   assert.strictEqual(recovered.incomplete, undefined)
   assert.deepStrictEqual(recovered.hits.map((h) => h.file), ['creds/real.ts'])
 })
+
+test('密钥门：默认跳过 fixtures/ 与测试文件并披露跳过数，--include-tests 可显式含入', () => {
+  const dir = tmpPluginDir('secret-skip-tests')
+  fs.mkdirSync(path.join(dir, 'fixtures', 'bad'), { recursive: true })
+  fs.mkdirSync(path.join(dir, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'lib', 'index.js'), 'export const name = "clean"\n')
+  fs.writeFileSync(path.join(dir, 'lib', 'sample.test.mjs'), `const fake = '${'sk-' + 'Ab1'.repeat(12)}'\n`)
+  fs.writeFileSync(path.join(dir, 'fixtures', 'bad', 'index.js'), `const fake = '${'sk-' + 'Cd2'.repeat(12)}'\n`)
+  const defaultGate = checkHardcodedSecrets(dir)
+  assert.strictEqual(defaultGate.pass, true, `测试与夹具默认应跳过：${JSON.stringify(defaultGate)}`)
+  assert.match(defaultGate.detail, /跳过测试\/夹具/)
+  const strictGate = checkHardcodedSecrets(dir, { includeTests: true })
+  assert.strictEqual(strictGate.pass, false, 'includeTests=true 时应扫出测试与夹具中的密钥')
+  assert.strictEqual(strictGate.hits.length, 2)
+})

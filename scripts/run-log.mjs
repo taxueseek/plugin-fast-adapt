@@ -19,8 +19,14 @@ const ADVICE = {
 }
 
 export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
-  const runs = listRuns(limit, { kinds: [RUN_KIND.RUN] }), latestByPlugin = new Map()
-  for (const r of runs) if (r.plugin && !latestByPlugin.has(r.plugin)) latestByPlugin.set(r.plugin, r)
+  // 按插件取各自最近一次全量 run（最多 limit 个不同插件），避免同一插件连跑多次把其它插件顶出交叉核对视野。
+  const allRuns = listRuns(0, { kinds: [RUN_KIND.RUN] }), latestByPlugin = new Map()
+  for (const r of allRuns) {
+    if (!r.plugin || latestByPlugin.has(r.plugin)) continue
+    latestByPlugin.set(r.plugin, r)
+    if (limit > 0 && latestByPlugin.size >= limit) break
+  }
+  const runs = [...latestByPlugin.values()]
   const diag = diagnoseLogs({ logsDir, limit: 20, pattern: null })
   const plugins = [...latestByPlugin.entries()].map(([name, run]) => {
     const runMs = run.time ? Date.parse(run.time) : NaN, hits = []
@@ -105,7 +111,7 @@ export function describeRunKind(run) {
   const detail = kind === RUN_KIND.AUDIT ? `得分=${run.auditScore ?? '?'} P0=${pc?.P0 ?? '?'} P1=${pc?.P1 ?? '?'}`
     : kind === RUN_KIND.SMOKE ? `冒烟=${run.phases?.smoke === SMOKE_STATUS.OK ? '通过' : run.phases?.smoke || '?'}`
     : kind === RUN_KIND.DOCTOR ? `幽灵宿主=${run.doctor?.ghostHost ?? '?'} 覆盖层=${run.doctor?.overlayFindings ?? '?'} 假绿=${run.doctor?.falseGreen ?? '?'} 就绪=${run.doctor?.activation ?? '?'}`
-    : run.fleet ? `共 ${run.fleet.total} 个：健康 ${run.fleet.healthy} / 需优化 ${run.fleet.warning} / 高危 ${run.fleet.broken}${run.fleet.unauded ? ` / 未体检 ${run.fleet.unauded}` : ''}` : '?'
+    : run.fleet ? (() => { const u = run.fleet.unaudited ?? run.fleet.unauded ?? 0; return `共 ${run.fleet.total} 个：健康 ${run.fleet.healthy} / 需优化 ${run.fleet.warning} / 高危 ${run.fleet.broken}${u ? ` / 未体检 ${u}` : ''}` })() : '?'
   return { tag: KIND_TAG[kind] ?? `[${kind}]`, detail, showPhases: Boolean(run.phases?.scan) }
 }
 

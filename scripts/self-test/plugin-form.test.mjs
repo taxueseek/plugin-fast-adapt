@@ -185,7 +185,7 @@ test('插件形态：commands 已就绪时注册命令并遵循 dsh-commands 契
   apply(fakeCtx, {})
   assert.deepStrictEqual(
     registeredTools.map((t) => t.name),
-    ['dsh_fast_adapt_audit', 'dsh_fast_adapt_doctor', 'dsh_fast_adapt_smoke', 'dsh_fast_adapt_batch'],
+    ['dsh_fast_adapt_audit', 'dsh_fast_adapt_doctor', 'dsh_fast_adapt_smoke', 'dsh_fast_adapt_batch', 'dsh_fast_adapt_seams', 'dsh_fast_adapt_gate'],
   )
   assert.deepStrictEqual(registered.map((c) => c.name), ['fast-adapt', 'fast-audit'])
   const prevNoLog = process.env.DSH_PFA_NO_LOG
@@ -228,4 +228,21 @@ test('插件形态：Config.defaultTarget / autoHealDryRun 接线生效，fleet 
   assert.ok(report.findings.some((f) => /peer 窗口/.test(f.title)), 'defaultTarget 应流入 audit 的 peer 窗口判定')
   const found = provided.fleet([dir])
   assert.ok(Array.isArray(found) && found.includes(dir), 'fleet 服务应接受目录数组并返回发现结果')
+  assert.strictEqual(typeof provided.seams, 'function', '服务应暴露 seams')
+  assert.strictEqual(typeof provided.gate, 'function', '服务应暴露 gate')
+})
+
+test('插件形态：新增 dsh_fast_adapt_seams 与 dsh_fast_adapt_gate 遵循 DSH 0.3 render 契约并真实可用', async () => {
+  const { apply } = await import('../../lib/index.js')
+  const registeredTools = []
+  apply({ provide() {}, tools: { register: (def) => registeredTools.push(def) }, get() { return null }, on() { return () => {} } }, {})
+  const seamsTool = registeredTools.find((t) => t.name === 'dsh_fast_adapt_seams')
+  const gateTool = registeredTools.find((t) => t.name === 'dsh_fast_adapt_gate')
+  assert.ok(seamsTool && gateTool, '应注册 seams 与 gate 两个工具')
+  const seamsBlocks = seamsTool.output.render({ query: 'ctx.tools' }, { query: 'ctx.tools', hostStatus: 'text-present', conclusion: 'ok' })
+  assert.ok(Array.isArray(seamsBlocks) && seamsBlocks[0]?.type === 'text' && seamsBlocks[0].text.includes('ctx.tools'))
+  const gateOut = await gateTool.execute({ pluginDir: ROOT, skipSmoke: true })
+  assert.strictEqual(gateOut.verdict, 'pass', `本仓出生证应 pass，实际：${JSON.stringify(gateOut.hardGates)}`)
+  const gateBlocks = gateTool.output.render({ pluginDir: ROOT }, gateOut)
+  assert.ok(Array.isArray(gateBlocks) && gateBlocks[0]?.type === 'text' && gateBlocks[0].text.includes('pass'))
 })
