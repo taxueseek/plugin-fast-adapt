@@ -11,9 +11,9 @@ description: DSH 插件装了没生效、客户端卡 loading、宿主起不来�
 
 ```sh
 node scripts/log-doctor.mjs [--logs <目录>] [--limit 5] [--pattern '^startup-'] [--all-logs]   # 解析 ~/.dsh/logs 宿主日志（默认过滤插件自写日志）与 APP 崩溃报告
-node scripts/run-log.mjs doctor                                                                # 宿主日志 × 运行日志按插件去重交叉核对
-node scripts/env-doctor.mjs <插件目录> --brief                                                  # 巡检版本/覆盖层/共享农场/幽灵宿主/双半就绪
-node scripts/env-heal.mjs [--apply]                                                            # 覆盖层旧包移入 ~/.dsh/.trash/<日期>/
+node scripts/run-log.mjs doctor [--all-history]                                                # 宿主日志 × 运行日志按插件去重交叉核对（默认过滤旧启动与旧宿主日志）
+node scripts/env-doctor.mjs <插件目录> --brief                                                  # 巡检版本/覆盖层/共享农场/幽灵宿主/双半就绪（含 dsh.profile.bundles）
+node scripts/env-heal.mjs [--apply] [--include-high]                                           # 覆盖层旧包移入 ~/.dsh/.trash/<日期>/（--include-high 含跨 minor 脱节包）
 ```
 
 ## 关键判据

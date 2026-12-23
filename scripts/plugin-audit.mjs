@@ -2,7 +2,7 @@
 // plugin-audit.mjs —— 五维插件性能/弹性/预算/生命周期/常设规则审计与 peer/compat 建议。
 import fs from 'node:fs'
 import path from 'node:path'
-import { printJson, satisfiesRange, packageBase, parseVersion, isDshHostPackage, isPluginForm } from './lib/scanner.mjs'
+import { printJson, satisfiesRange, packageBase, parseVersion, compareVersions, isDshHostPackage, isPluginForm } from './lib/scanner.mjs'
 import { scanPluginFromGuideRoot } from './code-scan.mjs'
 import { createPluginSnapshot, extractImportsFast } from './lib/plugin-snapshot.mjs'
 import { findGlobalDsh } from './env-doctor.mjs'
@@ -392,7 +392,15 @@ export function auditPlugin(pluginDir, { scanResult = null, targetVersion = null
       .map(([n, r]) => `${n}: "${r}"`)
     if (mismatches.length) {
       const cand = caretOf(targetVer), sug = satisfiesRange(targetVer, cand) ? cand : null
-      add('resilience', 'INFO', 'package.json', `${mismatches.length} 个 peer 窗口按严格 semver 不含目标宿主 ${targetVer}`, `${mismatches.join('、')}——此为声明性提示不扣分。${sug ? `可写 "${sug}"（已用 satisfiesRange 验证可覆盖 ${targetVer}）` : ''}`)
+      // DSH 0.3+ bundle 准入器会直接跳过 peerDependencies 不覆盖当前宿主的插件（2026-12-20 dsh-workbuddy-image 实录），
+      // 不再只是 0.2.x 时代的声明性提示：0.3+ 升为 HIGH/P0 并扣弹性分，0.2.x 保持 INFO/P3。
+      const strictPeerGate = Boolean(targetVer && compareVersions(targetVer, '0.3.0-alpha.0') >= 0)
+      if (strictPeerGate) {
+        add('resilience', 'HIGH', 'package.json', `${mismatches.length} 个 peer 窗口不覆盖目标宿主 ${targetVer}（DSH 0.3+ 启动将跳过加载）`, `${mismatches.join('、')}——DSH 0.3+ 准入器会直接跳过未覆盖当前宿主的 bundle。${sug ? `可写 "${sug}"（已用 satisfiesRange 验证可覆盖 ${targetVer}）` : ''}`, { priority: 'P0' })
+        deduct('resilience', 50, 20)
+      } else {
+        add('resilience', 'INFO', 'package.json', `${mismatches.length} 个 peer 窗口按严格 semver 不含目标宿主 ${targetVer}`, `${mismatches.join('、')}——此为声明性提示不扣分。${sug ? `可写 "${sug}"（已用 satisfiesRange 验证可覆盖 ${targetVer}）` : ''}`)
+      }
     }
   }
 

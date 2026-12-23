@@ -4,7 +4,9 @@ import fs from 'node:fs'
 import { STAGE_STATUS, SMOKE_STATUS, CORRELATE_VERDICT } from './lib/run-states.mjs'
 import { listRuns, resolveRunFile, sanitizeRun, sanitizeText, getLogRoot, RUN_KIND, runKindOf } from './lib/runlog.mjs'
 import { checkPrBaseline } from './lib/pr-gate.mjs'
-import { diagnoseLogs, DEFAULT_LOGS_DIR } from './log-doctor.mjs'
+import { diagnoseLogs, DEFAULT_LOGS_DIR, dropStaleLogRuns } from './log-doctor.mjs'
+import { findGlobalDsh } from './lib/host-discovery.mjs'
+import { probeDesktopApp } from './lib/desktop-app.mjs'
 import { printJson } from './lib/scanner.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { findUnknownFlag, usageError } from './lib/usage.mjs'
@@ -18,7 +20,7 @@ const ADVICE = {
   [CORRELATE_VERDICT.LOG_HIT_SCAN_HIT]: '宿主日志与最近一次 run 都有问题——先按 run 的命中清代码，再回来看宿主日志是否消停',
 }
 
-export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
+export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR, allHistory = false, hostVersion = undefined, desktopHostVersion = undefined } = {}) {
   // 按插件取各自最近一次全量 run（最多 limit 个不同插件），避免同一插件连跑多次把其它插件顶出交叉核对视野。
   const allRuns = listRuns(0, { kinds: [RUN_KIND.RUN] }), latestByPlugin = new Map()
   for (const r of allRuns) {
@@ -28,9 +30,14 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
   }
   const runs = [...latestByPlugin.values()]
   const diag = diagnoseLogs({ logsDir, limit: 20, pattern: null })
+  const useDefaultLogs = logsDir === DEFAULT_LOGS_DIR
+  const curHostVer = hostVersion !== undefined ? hostVersion : (useDefaultLogs ? (findGlobalDsh()?.version ?? null) : null)
+  const curDesktopVer = desktopHostVersion !== undefined ? desktopHostVersion : (useDefaultLogs ? (probeDesktopApp()?.hostVersion ?? null) : null)
+  const filtered = allHistory ? { kept: diag.runs, stale: [], unverified: 0 } : dropStaleLogRuns(diag.runs, { hostVersion: curHostVer, desktopHostVersion: curDesktopVer })
+  const activeRuns = filtered.kept
   const plugins = [...latestByPlugin.entries()].map(([name, run]) => {
     const runMs = run.time ? Date.parse(run.time) : NaN, hits = []
-    for (const lr of diag.runs) {
+    for (const lr of activeRuns) {
       for (const fp of lr.failedPlugins || []) if (fp.plugin === name || fp.package === name) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'failed-plugin', detail: fp.error || fp.plugin })
       for (const w of lr.waitingForServices || []) if (w.plugin === name) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'waiting-services', detail: w.missing })
       for (const ie of lr.inactiveEntries || []) if (ie.package === name || ie.id === name) hits.push({ log: lr.file, mtimeMs: lr.mtimeMs ?? 0, what: 'inactive-entry', detail: ie.error || ie.id })
@@ -50,12 +57,19 @@ export function correlateRuns({ limit = 20, logsDir = DEFAULT_LOGS_DIR } = {}) {
       hostLogHits: hits, verdict, advice: ADVICE[verdict],
     }
   })
-  return { logsDir, runsConsidered: runs.length, plugins, host: { verdict: diag.verdict, signalSummary: diag.signalSummary, available: diag.available, scanned: diag.scanned, truncated: diag.truncated, dirError: diag.dirError, crashDirError: diag.crashDirError ?? null } }
+  return {
+    logsDir, runsConsidered: runs.length, plugins,
+    host: {
+      verdict: diag.verdict, signalSummary: diag.signalSummary, available: diag.available, scanned: diag.scanned, truncated: diag.truncated,
+      dirError: diag.dirError, crashDirError: diag.crashDirError ?? null,
+      ...(filtered.stale.length ? { droppedStaleLogs: filtered.stale.length, droppedStaleEntries: filtered.stale.reduce((s, r) => s + r.entries, 0) } : {}),
+    },
+  }
 }
 
 export function printDoctorText(report) {
   process.stderr.write(`\n交叉核对: ${report.runsConsidered} 次运行 × ${report.logsDir}\n`)
-  process.stderr.write(`宿主日志总判: ${report.host.verdict}\n`)
+  process.stderr.write(`宿主日志总判: ${report.host.verdict}${report.host.droppedStaleLogs ? `（已过滤 ${report.host.droppedStaleLogs} 份旧启动/旧宿主日志的 ${report.host.droppedStaleEntries} 条历史记录）` : ''}\n`)
   for (const p of report.plugins) {
     process.stderr.write(`\n${p.plugin}（最近运行 ${p.latestRun.time ?? '?'}）\n`)
     const ph = p.latestRun.phases
@@ -117,8 +131,8 @@ export function describeRunKind(run) {
 
 if (isMainEntry(import.meta.url)) {
   const args = process.argv.slice(2), cmd = args[0]
-  const USAGE = '用法: run-log.mjs list|show|sanitize|doctor [--latest] [--limit N] [--out 文件] [--pr-draft] [--offline] [--force] [--logs 目录]'
-  const unknown = findUnknownFlag(args, ['--latest', '--limit', '--out', '--pr-draft', '--offline', '--force', '--logs', '--help', '-h'])
+  const USAGE = '用法: run-log.mjs list|show|sanitize|doctor [--latest] [--limit N] [--out 文件] [--pr-draft] [--offline] [--force] [--logs 目录] [--all-history]'
+  const unknown = findUnknownFlag(args, ['--latest', '--limit', '--out', '--pr-draft', '--offline', '--force', '--logs', '--all-history', '--help', '-h'])
   if (unknown) usageError(USAGE, `未知参数「${unknown}」`, 1)
   if (cmd === '--help' || cmd === '-h' || !cmd) usageError(USAGE, null, cmd ? 0 : 1)
 
@@ -163,7 +177,11 @@ if (isMainEntry(import.meta.url)) {
   }
   if (cmd === 'doctor') {
     const logsAt = args.indexOf('--logs'), limAt = args.indexOf('--limit')
-    const report = correlateRuns({ logsDir: logsAt !== -1 && args[logsAt + 1] ? args[logsAt + 1] : DEFAULT_LOGS_DIR, limit: limAt !== -1 ? Number(args[limAt + 1]) || 20 : 20 })
+    const report = correlateRuns({
+      logsDir: logsAt !== -1 && args[logsAt + 1] ? args[logsAt + 1] : DEFAULT_LOGS_DIR,
+      limit: limAt !== -1 ? Number(args[limAt + 1]) || 20 : 20,
+      allHistory: args.includes('--all-history'),
+    })
     if (!report.plugins.length) { process.stderr.write(`暂无可核对的全量运行记录（${getLogRoot()}）\n`); process.exit(0) }
     printJson(report)
     printDoctorText(report)

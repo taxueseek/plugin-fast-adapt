@@ -194,19 +194,32 @@ export function loadHostIndex(version, env = process.env) {
 }
 
 const sameRoots = (a, b) => Array.isArray(a) && a.length === b.length && a.every((r, i) => path.resolve(r) === path.resolve(b[i]))
+// 常驻进程（如 DSH 原生插件）内存缓存：按索引文件路径 + rootStamp 复用已反序列化的索引对象，
+// 避免每次 dsh_fast_adapt_seams 重复 gunzipSync + JSON.parse（485ms → <2ms）。
+const memIndexCache = new Map()
+export function clearHostIndexMemoryCache() { memIndexCache.clear() }
 
 /**
- * 拿一份可用索引：命中缓存时先走轻量 rootStamp（<1ms）；stamp 变动或 verify=true 再核对全量内容指纹，
- * 指纹不一致就重建。persist=false 时只在内存里建，不落盘——自检与显式传入的假宿主走这条。
+ * 拿一份可用索引：常驻进程先查内存缓存（<1ms），再查磁盘缓存（轻量 rootStamp 校验）；
+ * stamp 变动或 verify=true 时再核对全量内容指纹，指纹不一致就重建。
+ * persist=false 时只在内存里建，不落盘——自检与显式传入的假宿主走这条。
  * 构建失败直接抛，由调用方报 unknown，绝不报成「不存在」。
  */
 export function ensureHostIndex({ roots, version = null, persist = false, verify = false, env = process.env }) {
   if (!roots?.length) throw new Error('没有宿主搜索根')
   if (persist && version) {
+    const cacheKey = indexFilePath(version, env)
+    const curStamp = fastRootStamp(roots)
+    if (!verify) {
+      const mem = memIndexCache.get(cacheKey)
+      if (mem && sameRoots(mem.index.roots, roots) && mem.rootStamp === curStamp) {
+        return { index: mem.index, source: 'memory-cache' }
+      }
+    }
     const cached = loadHostIndex(version, env)
     if (cached && sameRoots(cached.roots, roots)) {
-      const curStamp = fastRootStamp(roots)
       if (!verify && cached.rootStamp && cached.rootStamp === curStamp) {
+        memIndexCache.set(cacheKey, { index: cached, rootStamp: curStamp })
         return { index: cached, source: 'cache' }
       }
       if (cached.fingerprint === fingerprintOf(listIndexFiles(roots).files)) {
@@ -214,6 +227,7 @@ export function ensureHostIndex({ roots, version = null, persist = false, verify
           cached.rootStamp = curStamp
           try { saveHostIndex(cached, env) } catch {}
         }
+        memIndexCache.set(cacheKey, { index: cached, rootStamp: curStamp })
         return { index: cached, source: 'cache' }
       }
     }
@@ -221,6 +235,7 @@ export function ensureHostIndex({ roots, version = null, persist = false, verify
   const index = buildHostIndex(roots, { version })
   if (persist && version) {
     try { saveHostIndex(index, env) } catch {}
+    memIndexCache.set(indexFilePath(version, env), { index, rootStamp: index.rootStamp })
     return { index, source: 'built' }
   }
   return { index, source: 'memory' }

@@ -245,4 +245,18 @@ test('插件形态：新增 dsh_fast_adapt_seams 与 dsh_fast_adapt_gate 遵循 
   assert.strictEqual(gateOut.verdict, 'pass', `本仓出生证应 pass，实际：${JSON.stringify(gateOut.hardGates)}`)
   const gateBlocks = gateTool.output.render({ pluginDir: ROOT }, gateOut)
   assert.ok(Array.isArray(gateBlocks) && gateBlocks[0]?.type === 'text' && gateBlocks[0].text.includes('pass'))
+
+  // 验证 /fast-adapt 斜杠命令补齐 seams 与 gate 子命令
+  const registeredCmds = []
+  apply({
+    provide() {}, tools: { register() {} },
+    get: () => ({ register: (c) => { registeredCmds.push(c); return () => {} } }),
+    on: () => () => {},
+  }, {})
+  const faCmd = registeredCmds.find((c) => c.name === 'fast-adapt')
+  const seamsErr = await faCmd.handler({ rawInput: 'seams' })
+  assert.strictEqual(seamsErr.kind, 'error', '缺少查询词应提示用法')
+  const gateCmdRes = await faCmd.handler({ rawInput: `gate ${ROOT}` })
+  assert.strictEqual(gateCmdRes.kind, 'success', `斜杠命令 /fast-adapt gate 应通过：${JSON.stringify(gateCmdRes)}`)
+  assert.match(gateCmdRes.text, /\[Fast-Adapt Gate\].*pass/)
 })

@@ -45,7 +45,7 @@ node scripts/seams.mjs <包名或符号> [--guide <guide-root>] [--host <版本>
 node scripts/types-diff.mjs --from <旧> --to <新> [--synth] [--json]         # 宿主类型签名差分与虚拟指南合成（精准到包/子路径/符号）
 node scripts/quick-smoke.mjs <插件目录>                                     # 纯内存秒验（通过≠宿主兼容）
 node scripts/plugin-audit.mjs <插件目录> [--guide <root> <from> <to>] [--compact] [--peer-patch]
-node scripts/standards-scan.mjs <插件目录> [--rules]                        # 9 条机械可判的常设规则（出处 docs/defensive-patterns/）
+node scripts/standards-scan.mjs <插件目录> [--rules]                        # 10 条机械可判的常设规则（出处 docs/defensive-patterns/ 与 docs/upgrade-guide/）
 node scripts/fix-peer-deps.mjs --installed [--apply]                        # 批量将宿主核心包移至 peerDependencies（先备份）
 node scripts/run-log.mjs list|show|sanitize|doctor                          # 查看/脱敏(--pr-draft)/与宿主日志交叉核对
 ```

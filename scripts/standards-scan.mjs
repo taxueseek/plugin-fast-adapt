@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// standards-scan.mjs —— 上游常设规则（9 条机械可判项）单兵扫描入口。
+// standards-scan.mjs —— 上游常设规则（10 条机械可判项）单兵扫描入口。
 import fs from 'node:fs'
 import path from 'node:path'
 import { scanStandards, standardsScore, STANDARDS_RULES } from './lib/standards.mjs'

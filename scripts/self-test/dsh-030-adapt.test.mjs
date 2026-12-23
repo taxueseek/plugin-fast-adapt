@@ -773,3 +773,20 @@ test('log-doctor：默认过滤非宿主插件日志（maintain-/env-sweeper-）
   assert.strictEqual(all.skippedNonHost, 0)
   assert.strictEqual(all.scanned, 5)
 })
+
+test('upstream-packages：v0.3.0-rc.4 废弃/移除的 @deepseek-ai/dsh-agent-tool-presentation 已纳入唯一真源', () => {
+  assert.strictEqual(RETIRED_PACKAGES.has('@deepseek-ai/dsh-agent-tool-presentation'), true)
+  assert.strictEqual(RISKY_IMPORTS.has('@deepseek-ai/dsh-agent-tool-presentation'), true)
+})
+
+test('guide-parser：v0.4.0-alpha.1 否定导出句式提取 parentAgentOptionsForDelegation 且不误提泛词与 Cordis 原语', () => {
+  const anchors = extractAnchors(
+    '`@deepseek-ai/dsh-subagent` no longer exports `parentAgentOptionsForDelegation`. It drops `deprecated` behavior. Calls to `ctx.provide()`, `ctx.inject()`, `ctx.isolate()`, and `ctx.intercept()` now use `:` for associated keys.',
+    'Remove the `parentAgentOptionsForDelegation` import and use `resolveChildAgentOptions(parent, requested, childDepth)`.',
+  )
+  assert.ok(anchors.members.includes('parentAgentOptionsForDelegation'), `应提取 parentAgentOptionsForDelegation，实际：${JSON.stringify(anchors.members)}`)
+  assert.ok(!anchors.members.includes('deprecated'), '全小写泛词不应进 members')
+  for (const prim of ['ctx.provide', 'ctx.inject', 'ctx.isolate', 'ctx.intercept']) {
+    assert.ok(!anchors.members.includes(prim), `Cordis 原语 ${prim} 不应误进 members`)
+  }
+})

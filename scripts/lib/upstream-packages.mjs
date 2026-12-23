@@ -26,6 +26,8 @@ const UPSTREAM_PACKAGES = Object.freeze([
   { name: '@deepseek-ai/dsh-client-ui-rewind', removed: true },
   // v0.3.0-rc.1 退役：Computer use 转为内置插件开关 ui-cua.enabled
   { name: '@deepseek-ai/dsh-cua-bundle', removed: true },
+  // v0.3.0-rc.4 废弃/移除：不再随宿主发布，改用 dsh-tool-registry-native 或 dsh-tool-registry-ptc
+  { name: '@deepseek-ai/dsh-agent-tool-presentation', removed: true },
   // 上游保留，但属非核心包：普通插件强依赖它等于把宿主内部实现当契约
   { name: '@deepseek-ai/dsh-session-query', removed: false },
 ])

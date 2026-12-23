@@ -20,7 +20,7 @@ DSH 插件升级适配与防御性审核主入口。按意图只读对应一条�
 | --- | --- | --- | --- |
 | npm `dist-tags` | 本机版本位置与目标版本 | `@deepseek-ai/dsh` | `guide-sync` |
 | `docs/upgrade-guide/` | 跨版本破坏性变更与迁移步骤 | 上游仓库 | `code-scan` |
-| `docs/defensive-patterns/` | 不随版本变的常设硬要求 | 五篇防御规范 | 机械可判的 9 条 `standards-scan`（规则 id：top-level-await、loader-entry-shape、shared-state-no-owner、cross-package-relative-import、lifecycle-unpaired-resource、vendor-rescope-unscoped、waterfall-missing-next、llm-message-missing-source、llm-stream-chunk-field），其余人工 |
+| `docs/defensive-patterns/` | 不随版本变的常设硬要求 | 五篇防御规范 | 机械可判的 10 条 `standards-scan`（规则 id：top-level-await、loader-entry-shape、shared-state-no-owner、cross-package-relative-import、lifecycle-unpaired-resource、vendor-rescope-unscoped、waterfall-missing-next、llm-message-missing-source、llm-stream-chunk-field、cordis-event-options-boolean），其余人工 |
 | `docs/persistence-changes/` | 落盘格式变更与旧数据兼容 | 上游仓库 | 人工核对 |
 
 ## 极速编排入口（推荐一步到位）
@@ -59,7 +59,7 @@ node scripts/sync-skill.mjs --dest <下游目录> [--check|--dry-run]
 参考文档：`references/user-guide.md`、`references/legacy-migration-sop.md`、`references/heuristics.md`、`references/incident-ledger.md`、`references/ci-snippet.md`。
 
 ```sh
-npm test              # 462 项断言（零网络、零外部依赖）
+npm test              # 466 项断言（零网络、零外部依赖）
 npm run docs:sync     # 同步断言数到文档
 ```
 
@@ -74,7 +74,7 @@ npm run docs:sync     # 同步断言数到文档
 | `env-heal.mjs` | 覆盖层旧包自愈（默认 dry-run） |
 | `guide-sync.mjs` | 定目标版本 + 获取官方升级指南（默认分支快照优先，tag 离线兜底） |
 | `code-scan.mjs` | 词法级破坏性变更扫描，支持并入 `types-diff` 合成指南计 doc-gap |
-| `standards-scan.mjs` | 9 条上游常设规则检出，`--rules` 输出规则表 |
+| `standards-scan.mjs` | 10 条上游常设规则检出，`--rules` 输出规则表 |
 | `codemod.mjs` | 确定性代码与包面修补（默认 dry-run，`--apply` 先备份后落盘） |
 | `types-diff.mjs` | 宿主 `.d.ts` 与导出面差分及虚拟指南合成 |
 | `fix-peer-deps.mjs` | 批量将宿主核心包从 dependencies 挪入 peerDependencies（默认 dry-run） |

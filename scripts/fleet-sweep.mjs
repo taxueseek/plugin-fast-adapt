@@ -9,7 +9,7 @@ import { auditPlugin, peerPatchFor, compatPatchFor } from './plugin-audit.mjs'
 import { checkBuild, cuaVerifyPlanFor } from './lib/engine.mjs'
 import { readPackageJson, readPackageJsonStrict, probePackageJson } from './lib/package-json.mjs'
 import { NO_BACKUP, backupBeforeWrite } from './lib/backup.mjs'
-import { diagnoseLogs } from './log-doctor.mjs'
+import { diagnoseLogs, bootLabel, dropStaleLogRuns } from './log-doctor.mjs'
 import { isMainEntry } from './lib/main-entry.mjs'
 import { usageError } from './lib/usage.mjs'
 import { writeRunLog, toolStamp, RUN_KIND } from './lib/runlog.mjs'
@@ -48,13 +48,13 @@ function parseArgs(argv) {
   return { dirs, ...f }
 }
 
-export { discoverWorkspacePlugins as discoverPlugins, inspectPluginItem as inspectPlugin, checkBuild }
+export { discoverWorkspacePlugins as discoverPlugins, inspectPluginItem as inspectPlugin, checkBuild, bootLabel, dropStaleLogRuns }
 
 export function discoverWorkspacePlugins(roots = [process.cwd()]) {
   const cands = new Set()
   for (const root of roots) {
     if (!fs.existsSync(root)) continue
-    if (fs.existsSync(path.join(root, 'package.json'))) cands.add(root)
+    if (fs.existsSync(path.join(root, 'package.json')) && isPluginForm(readPackageJson(root))) cands.add(root)
     try {
       for (const e of fs.readdirSync(root, { withFileTypes: true })) {
         if (!e.isDirectory() || e.name.startsWith('.') || WORKSPACE_SKIP_DIRS.has(e.name)) continue
@@ -159,17 +159,29 @@ export function discoverAllPlugins(targetDirs = [], { scanInstalled = true, scan
       else if (p.command?.includes('DeepSeek Harness.app')) runningProfs.add('desktop')
     }
     for (const group of envData.installedPlugins || []) {
-      const prof = group.profile, seen = new Set()
-      for (const entry of group.patchEntries || []) {
-        const pkgName = entry.match(/^-\s+([^\s]+)/)?.[1]
-        if (!pkgName || pkgName.startsWith('-') || pkgName === 'insert:' || seen.has(pkgName)) continue
+      const prof = group.profile, seen = new Set(), seenDirs = new Set()
+      const addInstalled = (pkgName, disabled, mountSource = 'patch') => {
+        if (!pkgName || pkgName.startsWith('-') || pkgName === 'insert:' || seen.has(pkgName)) return
         const resolvedDir = resolveInstalledPluginDir(pkgName, prof, dshHome)
         const inHost = Boolean(resolvedDir && hostLoc && (resolvedDir === hostLoc || resolvedDir.startsWith(hostLoc + path.sep)))
-        if (!includeOfficial && (inHost || (!resolvedDir && pkgName.startsWith('@deepseek-ai/dsh-')))) continue
+        if (!includeOfficial && (inHost || (!resolvedDir && pkgName.startsWith('@deepseek-ai/dsh-')))) return
+        const canon = resolvedDir ? realpathOf(resolvedDir) : null
+        if (canon && seenDirs.has(canon)) return
         seen.add(pkgName)
-        const disabled = entry.includes('disabled: true') || group.globalPatchEntries?.some((e) => e.includes(pkgName) && e.includes('disabled: true'))
+        if (canon) seenDirs.add(canon)
         const state = disabled ? LIFECYCLE_STATE.DISABLED : runningProfs.has(prof) ? LIFECYCLE_STATE.RUNNING : LIFECYCLE_STATE.ENABLED
-        list.push({ sourceType: 'INSTALLED', name: pkgName, dir: resolvedDir, profile: prof, platform: platformOfProfile(prof), state, installed: true })
+        list.push({ sourceType: 'INSTALLED', name: pkgName, dir: resolvedDir, profile: prof, platform: platformOfProfile(prof), state, installed: true, ...(mountSource === 'bundle' ? { mountSource } : {}) })
+      }
+      for (const entry of group.patchEntries || []) {
+        const pkgName = entry.match(/^-\s+([^\s]+)/)?.[1]
+        const disabled = entry.includes('disabled: true') || group.globalPatchEntries?.some((e) => e.includes(pkgName) && e.includes('disabled: true'))
+        addInstalled(pkgName, disabled, 'patch')
+      }
+      // DSH 0.3+ 通过 `dsh plugin add` 挂载的 bundle 插件写在 profiles/<p>/package.json#dsh.profile.bundles，
+      // 不一定出现在 cordis.patch.yml 中；合并扫描并按包名 + realpath 去重，同时尊重 patch 层里的 disabled: true。
+      for (const pkgName of group.bundleEntries || []) {
+        const disabled = (group.patchEntries || []).some((e) => e.includes(pkgName) && e.includes('disabled: true'))
+        addInstalled(pkgName, disabled, 'bundle')
       }
     }
   }
@@ -400,8 +412,9 @@ function createPersistentAuditCache({ hostVersion = null, desktopHostVersion = n
   // v5：测试文件不进常设规则、宿主缺包先查插件侧可解析、spawn 垫片豁免生命周期规则、同一共享状态只记一条、
   // 开发依赖按 React 主版本判——五处都改变审计结论，不复用 v4 里按旧判据算出的分。
   // v6：standardsScore LOW 扣分封顶 20 分改变总分，且落盘时顺手清理旧 schema 缓存文件。
+  // v7：DSH 0.3+ peerDependencies 不覆盖目标宿主升为 HIGH/P0（与宿主准入硬拒一致），不复用旧 v6 假健康结论。
   const cacheDir = cacheRoot()
-  const cacheName = 'fleet-audit-v6.json'
+  const cacheName = 'fleet-audit-v7.json'
   const cacheFile = path.join(cacheDir, cacheName)
   const envStamp = `${toolStamp().tool?.version || '0'}\0${hostVersion || ''}\0${desktopHostVersion || ''}`
   let disk = { envStamp, entries: {} }, dirty = false
@@ -503,51 +516,7 @@ export function boardIssueText(r) {
   return r.issues[0] || (r.score === null ? (r.hostBundled ? '未体检：宿主内置包，不在巡检范围' : '未体检') : '正常健康')
 }
 
-/** 日志来源标签：给看板上的「宿主日志异常」注明是哪次启动、哪个宿主版本，读者不用自己翻日志目录对账。 */
-export function bootLabel(run) {
-  if (!run?.isStartup) return run?.file ? `${run.file} 最近一次启动` : null
-  if (!run.meta?.dshVersion) return `${run.file}（读不到宿主版本，未核对新旧）`
-  return `启动于 ${run.meta.timestamp || run.file}，宿主 ${run.meta.dshVersion}`
-}
-
-/**
- * 宿主日志切片只留「当前这次启动」的证据，被丢弃的旧日志与条数如实返回，由看板披露。
- * 旧实现把最近 5 份日志里的失败一律挂到现装插件头上。2026-12-18 实录：11-07 到 11-22 的三份旧启动日志
- * （宿主 0.2.2-rc.1、0.2.2-rc.2、0.2.3-alpha.2，其中一次是宿主自身安装损坏、一百多个官方与第三方插件
- * 全部 import 失败）让 9 个正在正常运行的插件背上「宿主日志异常」。判据三条：
- *   1. 启动日志按 profile 只留最新一份——更早的启动已被之后的启动取代；
- *   2. 最新那份启动日志记的宿主版本与该 profile 当前宿主版本不同——旧宿主下的失败说明不了现在的宿主；
- *   3. 文件名带轮转或备份后缀（dsh-web.log.1、dsh-web.log.bak-…）的不是在写的活日志。
- * 读不到 meta（没有版本或 profile）的启动日志无法核对新旧：保留并计入 unverified，不因为读不到就丢证据。
- */
-export function dropStaleLogRuns(runs, { hostVersion = null, desktopHostVersion = null } = {}) {
-  const profileOf = (r) => r.meta?.profile || (/^dsh-web(?:\.|$)/.test(r.file) ? 'web' : null)
-  const entriesOf = (r) => (r.failedPlugins?.length || 0) + (r.inactiveEntries?.length || 0) + (r.skippedBundles?.length || 0)
-  const bootAt = (r) => Date.parse(r.meta?.timestamp || '') || r.mtimeMs || 0
-  const newest = new Map()
-  for (const r of runs) {
-    if (!r.isStartup) continue
-    const prof = profileOf(r)
-    if (prof && (!newest.has(prof) || bootAt(r) > bootAt(newest.get(prof)))) newest.set(prof, r)
-  }
-  const kept = [], stale = []
-  let unverified = 0
-  for (const r of runs) {
-    const prof = profileOf(r)
-    let reason = null
-    if (!r.isStartup) {
-      if (/\.log\.[^.].*$/.test(r.file)) reason = '轮转或备份日志，不是在写的活日志'
-    } else if (!r.meta?.dshVersion || !prof) unverified++
-    else {
-      const current = prof.includes('desktop') ? desktopHostVersion : hostVersion
-      if (newest.get(prof) !== r) reason = '同一 profile 已有更新的启动日志'
-      else if (current && r.meta.dshVersion !== current) reason = `启动时宿主 ${r.meta.dshVersion}，当前宿主 ${current}`
-    }
-    if (reason) stale.push({ file: r.file, profile: prof, hostVersion: r.meta?.dshVersion ?? null, entries: entriesOf(r), reason })
-    else kept.push(r)
-  }
-  return { kept, stale, unverified }
-}
+// bootLabel 与 dropStaleLogRuns 已上收至 log-doctor.mjs，由顶部 re-export 保持对外兼容。
 
 export async function runFleetSweep(argv = process.argv.slice(2)) {
   const startedAt = Date.now(), args = parseArgs(argv)

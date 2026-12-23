@@ -135,12 +135,32 @@ function readGlobalPatchLayer() {
   catch { return { file, entries: [], text: '' } }
 }
 
+// DSH 内置 profile 壳层 bundle：不计为用户安装的第三方插件条目。
+export const PROFILE_BASE_BUNDLES = new Set([
+  '@deepseek-ai/dsh-base',
+  '@deepseek-ai/dsh-web-app',
+  '@deepseek-ai/dsh-headless',
+  '@deepseek-ai/dsh-desktop-host',
+  '@deepseek-ai/dsh-acp-app',
+  '@deepseek-ai/dsh-cua-mcp',
+  '@deepseek-harness-tui/dsh-tui',
+])
+
+export function readProfileBundles(profileDir) {
+  const pkg = readPackageJson(profileDir)
+  const bundles = pkg?.dsh?.profile?.bundles
+  if (!Array.isArray(bundles)) return []
+  return [...new Set(bundles.filter((b) => typeof b === 'string' && b.trim() && !PROFILE_BASE_BUNDLES.has(b)))]
+}
+
 export function listInstalledPlugins() {
   const global = readGlobalPatchLayer()
   return listProfiles().map((profile) => {
-    const patchFile = path.join(dshDir(), 'profiles', profile, 'cordis.patch.yml')
+    const profileDir = path.join(dshDir(), 'profiles', profile)
+    const patchFile = path.join(profileDir, 'cordis.patch.yml')
     const local = fs.existsSync(patchFile) ? parsePatchEntries(fs.readFileSync(patchFile, 'utf8')) : []
-    return { profile, patchFile, globalPatchFile: global.file, globalPatchEntries: global.entries, patchEntries: [...global.entries, ...local] }
+    const bundleEntries = readProfileBundles(profileDir)
+    return { profile, patchFile, globalPatchFile: global.file, globalPatchEntries: global.entries, patchEntries: [...global.entries, ...local], bundleEntries }
   })
 }
 
@@ -170,9 +190,11 @@ export function diagnoseActivation(targetDir, installedPlugins) {
   const entryFile = pickExistingEntry(root, pkg, resolveEntryFile(pkg))
   const entryReady = fs.existsSync(path.join(root, entryFile))
   const injects = extractInjects(root, entryFile)
-  const perProfile = installedPlugins.map(({ profile, patchFile, patchEntries, globalPatchFile }) => {
+  const perProfile = installedPlugins.map(({ profile, patchFile, patchEntries = [], bundleEntries = [], globalPatchFile }) => {
     const texts = [patchFile, globalPatchFile].filter(Boolean).map((f) => { try { return fs.readFileSync(f, 'utf8') } catch { return null } })
-    return { profile, registered: patchEntries.some((e) => e.includes(pkg.name)), disabled: texts.some((t) => t !== null && isDisabledInPatch(t, pkg.name)), patchTexts: texts.filter((t) => t !== null) }
+    const inPatch = patchEntries.some((e) => e.includes(pkg.name))
+    const inBundle = Array.isArray(bundleEntries) && bundleEntries.includes(pkg.name)
+    return { profile, registered: inPatch || inBundle, ...(inBundle ? { mountedByBundle: true } : {}), disabled: texts.some((t) => t !== null && isDisabledInPatch(t, pkg.name)), patchTexts: texts.filter((t) => t !== null) }
   })
   const pendingRisks = [], unreadableProfiles = []
   if (injects.length) {

@@ -291,9 +291,9 @@ test('索引 s5：高频词截断保体量仍支持段交集、saveHostIndex 自
   assert.ok(!fs.existsSync(oldSameVer), '落盘 s5 后同版本旧 schema 应自动清理')
   assert.ok(fs.existsSync(otherVer), '其它宿主版本的索引必须保留供 --diff 使用')
 
-  // 快速命中与 verify 强校都走缓存，且带点查询命中
+  // 快速命中走内存缓存（同进程零反序列化），verify 强校绕过内存缓存走磁盘指纹校验返回 cache
   const second = ensureHostIndex({ roots: [root], version: '9.9.8', persist: true, env })
-  assert.strictEqual(second.source, 'cache')
+  assert.strictEqual(second.source, 'memory-cache')
   const verified = ensureHostIndex({ roots: [root], version: '9.9.8', persist: true, verify: true, env })
   assert.strictEqual(verified.source, 'cache')
 

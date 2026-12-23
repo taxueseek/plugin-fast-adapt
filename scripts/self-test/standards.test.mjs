@@ -21,7 +21,7 @@ test('常设规则表：每条都带上游出处与分级', () => {
   assert.ok(STANDARDS_RULES.length >= 4, '规则表至少四条')
   for (const r of STANDARDS_RULES) {
     assert.ok(r.id && r.title && r.rules, `${r.id} 缺字段`)
-    assert.ok(r.upstream.startsWith('docs/defensive-patterns/'), `${r.id} 出处必须指向上游常设规则原文`)
+    assert.ok(r.upstream.startsWith('docs/defensive-patterns/') || r.upstream.startsWith('docs/upgrade-guide/'), `${r.id} 出处必须指向上游常设规则或升级指南原文`)
     assert.ok(['P0', 'P1', 'P2'].includes(r.priority), `${r.id} 分级非法`)
     assert.ok(r.note, `${r.id} 要写明机械判据`)
   }
@@ -769,4 +769,42 @@ test('standardsScore：LOW 扣分封顶 20 分，HIGH/MEDIUM 仍按实扣除不�
   assert.strictEqual(standardsScore(fewLow), 88, '3 条 LOW 仍按 4 分/条扣 12 分')
   const mixed = [...manyLow, { severity: 'HIGH', title: 'h1' }, { severity: 'MEDIUM', title: 'm1' }]
   assert.strictEqual(standardsScore(mixed), 57, 'LOW 封顶 20 + HIGH 15 + MEDIUM 8 = 扣 43 分')
+})
+
+test('规则 cordis-event-options-boolean：拦截 ctx.on/ctx.once 布尔第三参数，不误报 EventOptions 与注释（v0.4.0-alpha.1）', () => {
+  const res = scan([
+    {
+      file: 'lib/index.js',
+      source: [
+        "// ctx.on('session/event', listener, true)",
+        "const sample = \"ctx.once('x', fn, false)\"",
+        "ctx.on('session/event', listener, true)",
+        "ctx.once('session/event', listener, false)",
+        "ctx.on('session/event', listener, { prepend: true })",
+        "ctx.on('session/event', (a) => fn(a, true))",
+        "ctx.on('session/event', listener)",
+      ].join('\n'),
+    },
+  ])
+  const hits = res.findings.filter((f) => f.rule === 'cordis-event-options-boolean')
+  assert.strictEqual(hits.length, 2, `只应命中真实布尔第三参数两处，实际 ${hits.length}`)
+  assert.strictEqual(hits[0].line, 3)
+  assert.strictEqual(hits[1].line, 4)
+  assert.match(hits[0].detail, /\{ prepend: true \}/)
+  assert.match(hits[1].detail, /省略/)
+})
+
+test('规则 waterfall-missing-next：覆盖 DSH 0.3.0-rc.4 新增的 agent/request-finish 扩展点', () => {
+  const res = scan([
+    {
+      file: 'lib/index.js',
+      source: [
+        "ctx.on('agent/request-finish', async (ev) => {",
+        '  return ev',
+        '})',
+      ].join('\n'),
+    },
+  ])
+  const hits = res.findings.filter((f) => f.rule === 'waterfall-missing-next')
+  assert.strictEqual(hits.length, 1, 'agent/request-finish 缺少 next() 必须命中')
 })

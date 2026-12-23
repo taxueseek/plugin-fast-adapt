@@ -1,4 +1,4 @@
-// lib/standards.mjs —— 上游常设规则（9 条机械可判项）的机器检出层。
+// lib/standards.mjs —— 上游常设规则（10 条机械可判项）的机器检出层。
 import path from 'node:path'
 import { prepareLexicalView, NON_CALL_KEYWORDS } from './scanner.mjs'
 import { readPackageJson } from './package-json.mjs'
@@ -15,7 +15,7 @@ export const VENDOR_UNSCOPED_PACKAGES = [
   '@cordisjs/plugin-timer', '@cordisjs/plugin-hmr', '@cordisjs/plugin-logger-console',
 ]
 export const WATERFALL_EVENTS = new Set([
-  'agent/pre-step', 'agent/request-error', 'approval/request', 'compaction/summary-error',
+  'agent/pre-step', 'agent/request-error', 'agent/request-finish', 'approval/request', 'compaction/summary-error',
   'connection/request', 'fs/delete-intent', 'fs/edit-intent', 'fs/write-intent',
   'llm/stream', 'system-prompt/assemble', 'tools/execute', 'tools/pre-execute', 'tools/post-execute',
 ])
@@ -30,6 +30,7 @@ export const STANDARDS_RULES = [
   { id: 'waterfall-missing-next', title: 'Waterfall 事件监听器未调用 next() 透传责任链', upstream: 'docs/defensive-patterns/general.zh.md#waterfall-责任链流水线', severity: 'HIGH', priority: 'P1', rules: 'Waterfall 扩展点监听器须调用 `next()` 或将 `next` 委托给下游函数，否则静默切断整条责任链。', note: '机械判据：取 `<ctx>.on("<waterfall>", <块体函数字面量>)` 配对花括号区间，区间内无代码区裸 `next(` 或实参委托。' },
   { id: 'llm-message-missing-source', title: '调用 llm.stream 构造的 assistant/tool 消息缺少 DSH MessageSource', upstream: 'docs/defensive-patterns/conversation-and-session.zh.md#llm-message-source', severity: 'HIGH', priority: 'P1', rules: '发往 `llm.stream()` 的 `assistant`/`tool` 消息须携带 `source`（`tool` 还需 `toolCallId`），否则适配器回放直接抛 `TypeError`。', note: '机械判据：模块图含 `llm.stream(` 时，检查同时含 `role`（assistant/tool）与 `content` 且无 `...` 展开与包级规范化的对象字面量。' },
   { id: 'llm-stream-chunk-field', title: '消费 llm.stream 的 text-delta/reasoning-delta 错读 .delta 而非 .text', upstream: 'docs/defensive-patterns/conversation-and-session.zh.md#llm-stream-chunk', severity: 'HIGH', priority: 'P1', rules: 'DSH `StreamChunk` 对 `text-delta`/`reasoning-delta` 的文本字段名是 `chunk.text` 而非 `chunk.delta`。', note: '机械判据：含 `llm.stream(` 模块内，`<v>.type === \'text-delta\'|\'reasoning-delta\'` 块读取 `<v>.delta` 且未读取 `<v>.text`。' },
+  { id: 'cordis-event-options-boolean', title: 'ctx.on()/ctx.once() 第三参数传布尔字面量（Cordis EventOptions 不再接受简写）', upstream: 'docs/upgrade-guide/v0.4.0-alpha.1/cordis-event-options/guide.md', severity: 'HIGH', priority: 'P1', rules: 'DSH 0.4+（cordiverse/cordis#460）中 `ctx.on()` 与 `ctx.once()` 的第三参数仅接受 `EventOptions` 对象；传 `true` 请改为 `{ prepend: true }`，传 `false` 请直接省略。', note: '机械判据：代码区 `.(on|once)(arg1, arg2, true|false)` 顶层调用（配对括号切片，排除注释与字符串）。' },
 ]
 
 const RULES_BY_ID = new Map(STANDARDS_RULES.map((r) => [r.id, r]))
@@ -242,6 +243,40 @@ function hasDelegatedNextArgument(bodySlice, bodyOffset, mask) {
   return false
 }
 
+export function findBooleanEventOptionsCalls(code, mask, lineOf) {
+  const hits = [], lines = code.split('\n')
+  const callRe = /\b(?:ctx|this\.ctx|context)\s*\.\s*(on|once)\s*\(/g
+  for (const m of code.matchAll(callRe)) {
+    if (!inCode(mask, m.index)) continue
+    const openP = m.index + m[0].length - 1
+    const closeP = matchingDelim(code, mask, openP, '(', ')')
+    if (closeP === null) continue
+    const topArgs = []
+    let br = 0, pa = 0, bk = 0, segStart = openP + 1
+    for (let i = openP + 1; i < closeP; i++) {
+      if (!codeAt(mask, i)) continue
+      const ch = code[i]
+      if (ch === '{') br++; else if (ch === '}') br--
+      else if (ch === '(') pa++; else if (ch === ')') pa--
+      else if (ch === '[') bk++; else if (ch === ']') bk--
+      else if (ch === ',' && !br && !pa && !bk) { topArgs.push(code.slice(segStart, i).trim()); segStart = i + 1 }
+    }
+    const lastArg = code.slice(segStart, closeP).trim()
+    if (lastArg) topArgs.push(lastArg)
+    if (topArgs.length === 3 && (topArgs[2] === 'true' || topArgs[2] === 'false')) {
+      const line = lineOf(m.index), method = m[1], boolVal = topArgs[2]
+      hits.push({
+        line, method, boolVal,
+        evidence: lines[line - 1]?.trim() || `ctx.${method}(..., ${boolVal})`,
+        why: boolVal === 'true'
+          ? `第三参数为布尔 \`true\`，在 DSH 0.4+ 运行时不再转为 \`prepend\` 且 TypeScript 报错；请改为 \`{ prepend: true }\`。`
+          : `第三参数为布尔 \`false\`，在 DSH 0.4+ 中属非法 \`EventOptions\` 且无实际效果；请直接省略第三参数。`,
+      })
+    }
+  }
+  return hits
+}
+
 export function findBrokenWaterfallListeners(code, mask, lineOf) {
   const hits = [], lines = code.split('\n')
   const onRe = /\bon\s*\(\s*['"]([^'"]+)['"]\s*,\s*(?:async\s+)?(?:(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*=>|function\s*([A-Za-z_$][\w$]*)?\s*\()/g
@@ -395,6 +430,7 @@ export function scanStandards(pluginDir, { files = null, entryFile = null, pkg =
     }
     for (const h of findUnscopedVendorImports(code, mask, lineOf)) push('vendor-rescope-unscoped', file, h.line, { evidence: h.evidence, detail: `${ruleMeta('vendor-rescope-unscoped').rules} 命中未 rescoped 的裸包名 \`${h.pkg}\`，建议迁移至 \`${h.target}\`。` })
     for (const h of findBrokenWaterfallListeners(code, mask, lineOf)) push('waterfall-missing-next', file, h.line, { evidence: h.evidence, detail: `${ruleMeta('waterfall-missing-next').rules} 监听了 Waterfall 扩展点 \`${h.event}\`。${h.why}` })
+    for (const h of findBooleanEventOptionsCalls(code, mask, lineOf)) push('cordis-event-options-boolean', file, h.line, { evidence: h.evidence, detail: `${ruleMeta('cordis-event-options-boolean').rules} ${h.why}` })
     if (pkgCallsLlm) {
       for (const h of findLlmMessagesMissingSource(code, mask, lineOf, { hasAssistantNormalizer: normAsst, hasToolNormalizer: normTool })) {
         push('llm-message-missing-source', file, h.line, { evidence: h.evidence, detail: `${ruleMeta('llm-message-missing-source').rules} ${h.why}` })

@@ -28,6 +28,8 @@ const GENERIC_MEMBERS = new Set([
   'resolve', 'reject', 'readFile', 'writeFile', 'existsSync', 'stringify', 'parse',
   'initialize', 'configure', 'validate', 'normalize', 'serialize', 'deserialize',
   'toString', 'valueOf', 'displayName', 'getInstance', 'setTimeout', 'setInterval',
+  // Cordis 核心原语不会整体移除；指南提及它们通常只改参数形态（如关联键 . → :）
+  'ctx.provide', 'ctx.inject', 'ctx.isolate', 'ctx.intercept',
 ])
 const STRONG_OBJECT_PREFIXES = new Set(['ctx', 'Service', 'Config', 'Context', 'Cordis'])
 const PKG_PATH_RE = /@deepseek-ai\/[a-z0-9][\w-]*(?:\/[a-z0-9][\w.-]*)*/g
@@ -141,6 +143,10 @@ export function extractAnchors(changeText, migrationText) {
   const chains = new Set()
   for (const m of memberSource.matchAll(/\b([A-Za-z][\w$]*(?:\.[A-Za-z_][\w$]*)+)\b/g)) chains.add(m[1])
   for (const m of memberSource.matchAll(/\b([a-z][\w]+)\s*\(/g)) chains.add(m[1])
+  // 明确否定导出或移除的裸标识符（如 "no longer exports `parentAgentOptionsForDelegation`"）
+  for (const m of memberSource.matchAll(/\b(?:no\s+longer\s+exports|drops?|removes?)\s+`([A-Za-z_$][\w$]{7,})`/g)) {
+    if (/[a-z][A-Z]|[A-Z][a-z]/.test(m[1]) || m[1].includes('_')) chains.add(m[1])
+  }
 
   const introduced = new Set()
   for (const [oldRaw, newRaw] of findReplacements(migrationText)) {

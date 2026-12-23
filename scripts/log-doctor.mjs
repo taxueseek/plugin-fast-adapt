@@ -266,6 +266,47 @@ export function diagnoseLogs({ logsDir = DEFAULT_LOGS_DIR, limit = 5, pattern = 
   }
 }
 
+/** 日志来源标签：给看板与交叉核对的「宿主日志异常」注明哪次启动、哪个宿主版本。 */
+export function bootLabel(run) {
+  if (!run?.isStartup) return run?.file ? `${run.file} 最近一次启动` : null
+  if (!run.meta?.dshVersion) return `${run.file}（读不到宿主版本，未核对新旧）`
+  return `启动于 ${run.meta.timestamp || run.file}，宿主 ${run.meta.dshVersion}`
+}
+
+/**
+ * 宿主日志切片只留「当前这次启动」的证据，被丢弃的旧日志与条数如实返回（fleet 与 run-log doctor 共用唯一真源）。
+ * 判据三条：① 同 profile 只留最新一份启动日志；② 宿主版本与当前不符的旧启动丢弃；③ 轮转/备份后缀日志丢弃。
+ * 读不到 meta 的启动日志无法核对新旧：保留并计入 unverified，不因读不到就丢证据。
+ */
+export function dropStaleLogRuns(runs, { hostVersion = null, desktopHostVersion = null } = {}) {
+  const profileOf = (r) => r.meta?.profile || (/^dsh-web(?:\.|$)/.test(r.file) ? 'web' : null)
+  const entriesOf = (r) => (r.failedPlugins?.length || 0) + (r.inactiveEntries?.length || 0) + (r.skippedBundles?.length || 0)
+  const bootAt = (r) => Date.parse(r.meta?.timestamp || '') || r.mtimeMs || 0
+  const newest = new Map()
+  for (const r of runs || []) {
+    if (!r.isStartup) continue
+    const prof = profileOf(r)
+    if (prof && (!newest.has(prof) || bootAt(r) > bootAt(newest.get(prof)))) newest.set(prof, r)
+  }
+  const kept = [], stale = []
+  let unverified = 0
+  for (const r of runs || []) {
+    const prof = profileOf(r)
+    let reason = null
+    if (!r.isStartup) {
+      if (/\.log\.[^.].*$/.test(r.file)) reason = '轮转或备份日志，不是在写的活日志'
+    } else if (!r.meta?.dshVersion || !prof) unverified++
+    else {
+      const current = prof.includes('desktop') ? desktopHostVersion : hostVersion
+      if (newest.get(prof) !== r) reason = '同一 profile 已有更新的启动日志'
+      else if (current && r.meta.dshVersion !== current) reason = `启动时宿主 ${r.meta.dshVersion}，当前宿主 ${current}`
+    }
+    if (reason) stale.push({ file: r.file, profile: prof, hostVersion: r.meta?.dshVersion ?? null, entries: entriesOf(r), reason })
+    else kept.push(r)
+  }
+  return { kept, stale, unverified }
+}
+
 if (isMainEntry(import.meta.url)) {
   const USAGE = '用法: node scripts/log-doctor.mjs [--logs <目录>] [--limit N] [--pattern <正则>] [--crash-dir <目录>] [--all-history] [--all-logs]'
   const { flags, help } = parseCliFlags(process.argv.slice(2), { booleans: ['all-history', 'all-logs'], values: ['logs', 'limit', 'pattern', 'crash-dir'], usage: USAGE, exitCode: 2 })
